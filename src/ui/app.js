@@ -23,6 +23,61 @@ function addRoute(name) {
   if (!name?.trim()) return;
   state.routes.push(migrateAccount({ id: createId(), name: name.trim(), createdAt: Date.now() })); persist("Карта добавлена");
 }
+function renderRouteButtons() {
+  const selected = $("#route-select").value;
+  $("#route-buttons").innerHTML = state.routes.length ? state.routes.map(route => `<button type="button" class="route-pick ${route.id === selected ? "active" : ""}" data-route-id="${esc(route.id)}" aria-pressed="${route.id === selected}"><span class="route-pick-avatar">${esc(route.name.slice(0, 1).toUpperCase())}</span><span>${esc(route.name)}</span></button>`).join("") : `<span class="route-buttons-empty">Сначала добавьте карту</span>`;
+}
+$("#route-buttons").addEventListener("click", event => {
+  const button = event.target.closest(".route-pick"); if (!button || button.dataset.routeId === $("#route-select").value) return;
+  $("#route-select").value = button.dataset.routeId;
+  $("#route-select").dispatchEvent(new Event("change", { bubbles: true }));
+});
+
+let topupStageCount = 0;
+function renderTopupStageRows(values = []) {
+  const list = $("[data-topup-stage-list]"); if (!list) return;
+  $("[data-first-stage-mode]").hidden = topupStageCount === 0;
+  $("[data-first-stage-service]").hidden = topupStageCount === 0;
+  list.innerHTML = Array.from({ length: topupStageCount }, (_, index) => {
+    const stage = values[index] || {}, selected = stage.toCurrency || "UZS";
+    return `<section class="topup-stage-editor" data-topup-stage="${index}"><div class="topup-stage-heading"><b>Этап ${index + 2}</b><button type="button" class="icon-btn remove-topup-stage" data-index="${index}" aria-label="Удалить этап">×</button></div><div class="topup-stage-source">Источник автоматически: <b data-stage-source="${index}">—</b></div><label class="field">Валюта получения<select name="stageToCurrency_${index}" required>${currencyOptions(selected)}</select><input name="stageToCurrency_${index}Other" class="currency-other" placeholder="Код валюты" maxlength="8" hidden></label><label class="field">Фактически получено<input name="stageReceived_${index}" type="number" min="0" step="any" value="${esc(stage.received ?? "")}"></label><label class="field">Курс источник / получение<input name="stageRate_${index}" type="number" min="0" step="any" value="${esc(stage.rate ?? "")}" placeholder="если сумма не указана"></label><label class="field">Комиссия в валюте источника<input name="stageFee_${index}" type="number" min="0" step="any" value="${esc(stage.fee ?? 0)}"></label><label class="field">Сервис <span class="optional">необязательно</span><input name="stageService_${index}" maxlength="60" value="${esc(stage.service || "")}" placeholder="банк или обменник"></label><label class="field">Остаток валюты этапа<select name="stageMode_${index}"><option value="technical" ${stage.destinationMode !== "wallet" ? "selected" : ""}>Технический, не хранить на карте</option><option value="wallet" ${stage.destinationMode === "wallet" ? "selected" : ""}>Зачислить на карту</option></select></label><small class="stage-rate" data-stage-rate="${index}"></small></section>`;
+  }).join("");
+  updateTopupChainPreview();
+}
+function collectTopupStageValues() {
+  return [...document.querySelectorAll("[data-topup-stage]")].map(row => ({
+    toCurrency: row.querySelector("[name^=stageToCurrency_]")?.value,
+    received: row.querySelector("[name^=stageReceived_]")?.value,
+    rate: row.querySelector("[name^=stageRate_]")?.value,
+    fee: row.querySelector("[name^=stageFee_]")?.value,
+    service: row.querySelector("[name^=stageService_]")?.value,
+    destinationMode: row.querySelector("[name^=stageMode_]")?.value
+  }));
+}
+function updateTopupChainPreview() {
+  const preview = $("[data-topup-chain-preview]"); if (!preview) return;
+  const form = $("#tx-form"), values = Object.fromEntries(new FormData(form).entries());
+  const firstFrom = values.fromCurrency === "OTHER" ? values.fromCurrencyOther : values.fromCurrency;
+  const firstTo = values.toCurrency === "OTHER" ? values.toCurrencyOther : values.toCurrency;
+  const firstAmount = Number(values.fromAmount || 0);
+  const firstRate = Number(values.topupRate || 0), enteredFirstAmount = Number(values.received || 0);
+  let currency = firstTo, amount = enteredFirstAmount > 0 ? enteredFirstAmount : firstAmount > 0 && firstRate > 0 ? firstAmount / firstRate : 0;
+  const labels = [];
+  if (firstAmount > 0 && amount > 0) labels.push(`Этап 1: ${money(firstAmount, firstFrom)} → ${money(amount, firstTo)} · курс ${money(firstAmount / amount, `${firstFrom}/${firstTo}`)}`);
+  for (let index = 0; index < topupStageCount; index++) {
+    const nextCurrency = values[`stageToCurrency_${index}`] === "OTHER" ? values[`stageToCurrency_${index}Other`] : values[`stageToCurrency_${index}`];
+    const sourceAmount = amount, enteredAmount = Number(values[`stageReceived_${index}`] || 0), stageRate = Number(values[`stageRate_${index}`] || 0), nextAmount = enteredAmount > 0 ? enteredAmount : stageRate > 0 && sourceAmount > 0 ? sourceAmount / stageRate : 0, fee = Number(values[`stageFee_${index}`] || 0);
+    if (sourceAmount > 0 && nextAmount > 0) labels.push(`Этап ${index + 2}: ${money(sourceAmount, currency)} → ${money(nextAmount, nextCurrency)} · курс ${money(sourceAmount / nextAmount, `${currency}/${nextCurrency}`)}${fee ? ` · комиссия ${money(fee, currency)}` : ""}`);
+    const source = $(`[data-stage-source="${index}"]`); if (source) source.textContent = `${money(sourceAmount, currency)}${fee ? ` (комиссия внутри суммы: ${money(fee, currency)})` : ""}`;
+    const rate = $(`[data-stage-rate="${index}"]`); if (rate) rate.textContent = sourceAmount > 0 && nextAmount > 0 ? `Фактический курс: ${money(sourceAmount / nextAmount, `${currency}/${nextCurrency}`)}` : "Укажите полученную сумму для курса этапа.";
+    currency = nextCurrency; amount = nextAmount;
+  }
+  if (topupStageCount && firstAmount > 0 && amount > 0) {
+    const scale = ["UZS", "VND", "IDR", "KRW"].includes(String(currency).toUpperCase()) ? 1_000_000 : 1;
+    labels.push(`Итоговый курс: ${money(firstAmount / amount * scale, firstFrom)} за ${new Intl.NumberFormat("ru-RU").format(scale)} ${currency}`);
+  }
+  preview.textContent = labels.join(" · ");
+}
 
 function renderFormFields() {
   const type = $("#type-select").value;
@@ -35,12 +90,13 @@ function renderFormFields() {
   const defaultSpendCurrency = balances[0]?.currency || route.primaryCurrency || "RUB";
   const fundingCodes = [...new Set([...balances.map(wallet => wallet.currency), savedPurchaseLeg?.fromCurrency, defaultSpendCurrency].filter(Boolean))];
   const fields = {
-    topup: `<div class="currency-block-title">Списано</div>${currencyField("fromCurrency", "Валюта списания", "RUB")}<label class="field">Сумма списания<input name="fromAmount" type="number" min="0.00000001" step="any" placeholder="3000" required></label><div class="currency-block-title">Зачислено</div>${currencyField("toCurrency", "Валюта зачисления", "USD")}<label class="field">Сумма зачисления<input name="received" type="number" min="0.00000001" step="any" placeholder="35,19" required></label><label class="field">Комиссия в валюте списания<input name="fee" type="number" min="0" step="any" value="0"></label><label class="field" data-source-cost-field hidden>Рублёвая оценка списания <span class="optional">для статистики внешнего источника</span><input name="sourceCostRub" type="number" min="0" step="any" placeholder="в рублях"></label><div class="field-wide rate-preview" data-rate-preview></div>`,
+    topup: `<div class="currency-block-title">Списано</div>${currencyField("fromCurrency", "Валюта списания", "RUB")}<label class="field">Сумма списания<input name="fromAmount" type="number" min="0.00000001" step="any" placeholder="3000" required></label><div class="currency-block-title">Зачислено</div>${currencyField("toCurrency", "Валюта зачисления", "USD")}<label class="field">Сумма зачисления<input name="received" type="number" min="0" step="any" placeholder="35,19"></label><label class="field">Курс исходная / целевая <span class="optional">если сумма не указана</span><input name="topupRate" type="number" min="0" step="any" placeholder="автоматически"></label><label class="field">Комиссия в валюте списания<input name="fee" type="number" min="0" step="any" value="0"></label><label class="field" data-first-stage-mode hidden>Промежуточная валюта<select name="firstStageMode"><option value="technical">Только для конвертации</option><option value="wallet">Зачислить на карту</option></select></label><label class="field" data-first-stage-service hidden>Сервис этапа 1 <span class="optional">необязательно</span><input name="firstStageService" maxlength="60" placeholder="банк или обменник"></label><div class="field-wide topup-stage-list" data-topup-stage-list></div><button type="button" class="button button-quiet field-wide add-topup-stage">＋ Добавить этап конвертации</button><div class="field-wide rate-preview" data-topup-chain-preview></div><label class="field" data-source-cost-field hidden>Рублёвая оценка списания <span class="optional">для статистики внешнего источника</span><input name="sourceCostRub" type="number" min="0" step="any" placeholder="в рублях"></label><div class="field-wide rate-preview" data-rate-preview></div>`,
     exchange: `${currencyField("fromCurrency", "Отдаёте · валюта", "RUB")}<label class="field">Отдаёте · сумма<input name="amount" type="number" min="0.00000001" step="any" placeholder="10000" required></label>${currencyField("toCurrency", "Получаете · валюта", "USD")}<label class="field">Получаете · сумма<input name="received" type="number" min="0.00000001" step="any" placeholder="110" required></label><label class="field">Комиссия, в валюте списания<input name="fee" type="number" min="0" step="any" value="0"></label><label class="field">Справочный курс<input name="referenceRate" type="number" min="0" step="any" placeholder="необязательно"><span class="optional">единиц получаемой за 1 отдаваемую</span></label>`,
     purchase: `<div class="currency-block-title">Стоимость покупки</div>${currencyField("currency", "Валюта покупки", "USD")}<label class="field">Сумма покупки<input name="amount" type="number" min="0.00000001" step="any" placeholder="50" required></label><div class="currency-block-title">Фактически списано с карты</div><label class="field">Валюта списания<select name="spendCurrency" required>${spendCodes.map(code => `<option value="${esc(code)}" ${code === defaultSpendCurrency ? "selected" : ""}>${esc(code)}</option>`).join("")}</select></label><label class="field">Сумма списания<input name="spendAmount" type="number" min="0.00000001" step="any" placeholder="20,15" required></label><label class="field">Отдельная комиссия в валюте списания<input name="feeSpend" type="number" min="0" step="any" value="0"></label><label class="field">Валюта источника средств<select name="fundingCurrency">${fundingCodes.map(code=>`<option value="${esc(code)}" ${code===defaultSpendCurrency?"selected":""}>${esc(code)}</option>`).join("")}</select><span class="optional">для автоматической конвертации по правилам счёта</span></label><label class="field">Сумма до конвертации <span class="optional">необязательно</span><input name="fundingAmount" type="number" min="0" step="any" placeholder="рассчитать по сумме списания"></label><div class="field-wide" data-conversion-preview></div><div class="currency-block-title">Кэшбэк</div><label class="field">Статус<select name="cashbackStatus"><option value="auto" selected>По настройке счёта</option><option value="none">Нет</option><option value="expected">Ожидается</option><option value="received">Получен</option></select></label><label class="field">Валюта кэшбэка<select name="cashbackCurrency">${[...new Set([cashbackCurrency, ...CURRENCIES])].map(code=>`<option value="${esc(code)}" ${code===cashbackCurrency?"selected":""}>${esc(code)}</option>`).join("")}</select></label><label class="field">Фактическая сумма <span class="optional">пусто — по настройке счёта</span><input name="cashbackAmount" type="number" min="0" step="any" placeholder="автоматически"></label><div class="field-wide rate-preview" data-purchase-rate></div>`,
     reward: `<label class="field">Награда<select name="rewardKind"><option value="cashback">Денежный cashback</option><option value="points">Points</option></select></label>${currencyField("currency", "Валюта / тип", "RUB")}<label class="field">Количество<input name="amount" type="number" min="0.00000001" step="any" required></label>`
   };
   $("#dynamic-fields").innerHTML = fields[type];
+  if (type === "topup") renderTopupStageRows();
   updateFormPreviews();
 }
 function render() {
@@ -50,6 +106,7 @@ function render() {
   const selectedRoute = editingTransaction?.routeId || $("#route-select").value;
   $("#route-select").innerHTML = state.routes.map(route => `<option value="${esc(route.id)}">${esc(route.name)}</option>`).join("");
   if (state.routes.some(route => route.id === selectedRoute)) $("#route-select").value = selectedRoute;
+  renderRouteButtons();
   $("#route-select").disabled = !state.routes.length;
   $("#tx-form .submit-btn").disabled = !state.routes.length;
   $("#app-version").textContent = APP_VERSION;
@@ -68,8 +125,8 @@ function render() {
     const route = state.routes.find(item => item.id === tx.routeId), labels = { topup: "Пополнение", exchange: "Обмен", purchase: "Покупка", reward: tx.rewardKind === "points" ? "Points" : "Cashback" };
     const purchase = purchaseById.get(tx.id);
     const detail = tx.type === "exchange" ? `${tx.amount} ${tx.fromCurrency} → ${tx.received} ${tx.toCurrency}` : tx.type === "topup" ? `${tx.fromAmount} ${tx.fromCurrency} → ${tx.received} ${tx.toCurrency}${tx.actualRate ? ` · курс ${money(tx.actualRate, `${tx.fromCurrency}/${tx.toCurrency}`)}` : ""}` : tx.type === "purchase" ? `${money(tx.amount, tx.currency)} · списано ${money(purchase?.totalDebit ?? tx.spendAmount ?? tx.amount, tx.spendCurrency || tx.currency)}${tx.feeSpend ? ` (комиссия ${money(tx.feeSpend, tx.spendCurrency || tx.currency)})` : ""}${purchase?.costBeforeCashbackRub != null ? ` · эквивалент ${baseMoney(purchase.costBeforeCashbackRub)} · курс ${effectiveRate(purchase.effectiveRateBeforeCashback, `RUB/${purchase.currency}`)}${purchase.cashbackRub ? ` · cashback ${baseMoney(purchase.cashbackRub)} · после cashback ${effectiveRate(purchase.effectiveRateAfterCashback, `RUB/${purchase.currency}`)}` : ""}` : purchase ? " · себестоимость в RUB неизвестна" : ""}` : `${tx.amount} ${tx.currency}`;
-    const legs = purchase?.legs || [];
-    const stages = legs.length > 1 ? `<details class="purchase-stages"><summary>Этапы операции · ${legs.length}</summary>${legs.map(leg => leg.type === "exchange" ? `<span>Обмен: ${money(leg.fromAmount,leg.fromCurrency)} → ${money(leg.received,leg.toCurrency)}${leg.fee ? ` · комиссия ${money(leg.fee,leg.fromCurrency)}` : ""}</span>` : leg.type === "cashback" ? `<span>Кэшбэк ${leg.status === "expected" ? "ожидается" : "получен"}: ${money(leg.amount,leg.currency)}</span>` : `<span>Покупка: ${money(leg.amount,leg.currency)} · списание ${money(leg.spendAmount,leg.spendCurrency)}</span>`).join("")}</details>` : "";
+    const legs = tx.type === "topup" ? (tx.legs || []).filter(leg => leg.type === "exchange") : purchase?.legs || [];
+    const stages = legs.length > 1 ? `<details class="purchase-stages"><summary>Этапы операции · ${legs.length}</summary>${legs.map(leg => leg.type === "exchange" ? `<span>${tx.type === "topup" ? "Пополнение" : "Обмен"}: ${money(leg.fromAmount,leg.fromCurrency)} → ${money(leg.received,leg.toCurrency)}${leg.fee ? ` · комиссия ${money(leg.fee,leg.fromCurrency)}` : ""}${leg.service ? ` · ${esc(leg.service)}` : ""}${tx.type === "topup" && leg.destinationMode === "technical" ? " · техническая валюта" : ""}</span>` : leg.type === "cashback" ? `<span>Кэшбэк ${leg.status === "expected" ? "ожидается" : "получен"}: ${money(leg.amount,leg.currency)}</span>` : `<span>Покупка: ${money(leg.amount,leg.currency)} · списание ${money(leg.spendAmount,leg.spendCurrency)}</span>`).join("")}</details>` : "";
     return `<article class="history-item"><span class="tx-icon tx-${tx.type}">${({topup:"＋",exchange:"⇄",purchase:"↘",reward:"✳"})[tx.type]}</span><div class="tx-info"><b>${labels[tx.type]}</b><small>${esc(route?.name || "Карта удалена")} · ${esc(detail)}${tx.note ? ` · ${esc(tx.note)}` : ""}</small>${stages}</div><time>${esc(tx.date)}</time><button class="edit-tx icon-btn" data-id="${esc(tx.id)}" aria-label="Редактировать операцию" title="Редактировать">✎</button><button class="delete-tx icon-btn" data-id="${esc(tx.id)}" aria-label="Удалить операцию">×</button></article>`;
   }).join("") : `<div class="empty-state"><span>↻</span><b>Операций пока нет</b><small>Добавьте пополнение, затем обмен и покупку.</small></div>`;
   const metrics = state.routes.map(route => ({ route, ...result.routeMetrics[route.id] })).filter(item => item.spentRub > 0);
@@ -84,6 +141,14 @@ function captureDynamicDraft() {
   return values;
 }
 function restoreDynamicDraft(values = {}) {
+  if ($("#type-select").value === "topup") {
+    const indices = Object.keys(values).map(name => name.match(/^stageToCurrency_(\d+)$/)).filter(Boolean).map(match => Number(match[1]));
+    topupStageCount = indices.length ? Math.max(...indices) + 1 : 0;
+    const stageValues = Array.from({ length: topupStageCount }, (_, index) => ({
+      toCurrency: values[`stageToCurrency_${index}`], received: values[`stageReceived_${index}`], rate: values[`stageRate_${index}`], fee: values[`stageFee_${index}`], service: values[`stageService_${index}`], destinationMode: values[`stageMode_${index}`]
+    }));
+    renderTopupStageRows(stageValues);
+  }
   for (const [name, value] of Object.entries(values)) {
     const control = $("#dynamic-fields").querySelector(`[name="${CSS.escape(name)}"]`);
     if (!control) continue;
@@ -95,6 +160,7 @@ function restoreDynamicDraft(values = {}) {
 function selectOperationType(type, { remember = true, draft = true } = {}) {
   const currentType = $("#type-select").value;
   if (remember && !editingTransaction) formDrafts.set(currentType, captureDynamicDraft());
+  if (currentType === "topup" && type !== "topup") topupStageCount = 0;
   $("#type-select").value = type;
   document.querySelectorAll(".operation-type").forEach(button => {
     const active = button.dataset.type === type;
@@ -107,11 +173,21 @@ document.querySelector(".operation-type-switch").addEventListener("click", event
   const button = event.target.closest(".operation-type"); if (!button || button.dataset.type === $("#type-select").value) return;
   selectOperationType(button.dataset.type);
 });
+$("#dynamic-fields").addEventListener("click", event => {
+  if (event.target.closest(".add-topup-stage")) {
+    const values = collectTopupStageValues();
+    values.push({ toCurrency: "UZS", received: "", fee: 0, service: "", destinationMode: "technical" });
+    topupStageCount = values.length; renderTopupStageRows(values); return;
+  }
+  const remove = event.target.closest(".remove-topup-stage"); if (!remove) return;
+  const values = collectTopupStageValues(); values.splice(Number(remove.dataset.index), 1);
+  topupStageCount = values.length; renderTopupStageRows(values);
+});
 $("#route-select").addEventListener("change", () => {
-  const values = captureDynamicDraft(); renderFormFields(); restoreDynamicDraft(values);
+  const values = captureDynamicDraft(); renderRouteButtons(); renderFormFields(); restoreDynamicDraft(values);
 });
 $("#dynamic-fields").addEventListener("change", event => {
-  if (event.target.matches("select[name$='Currency']") || ["currency", "fromCurrency", "toCurrency"].includes(event.target.name)) {
+  if (event.target.matches("select[name$='Currency']") || ["currency", "fromCurrency", "toCurrency"].includes(event.target.name) || event.target.name.startsWith("stageToCurrency_")) {
     const custom = event.target.parentElement.querySelector(".currency-other");
     if (custom) { custom.hidden = event.target.value !== "OTHER"; custom.required = event.target.value === "OTHER"; if (!custom.hidden) custom.focus(); }
   }
@@ -130,13 +206,14 @@ function updateFormPreviews() {
   const values = Object.fromEntries(new FormData(form).entries());
   if (type === "topup") {
     const container = $("[data-rate-preview]"), from = values.fromCurrency === "OTHER" ? values.fromCurrencyOther : values.fromCurrency, to = values.toCurrency === "OTHER" ? values.toCurrencyOther : values.toCurrency;
-    const fromAmount = Number(values.fromAmount), received = Number(values.received), fee = Number(values.fee || 0);
+    const fromAmount = Number(values.fromAmount), enteredReceived = Number(values.received || 0), received = enteredReceived > 0 ? enteredReceived : Number(values.topupRate) > 0 && fromAmount > 0 ? fromAmount / Number(values.topupRate) : 0, fee = Number(values.fee || 0);
     const sourceWallet = calculateLedger(state).wallets.find(wallet => wallet.routeId === form.routeId.value && wallet.currency === String(from).toUpperCase());
     const needsSourceCost = String(from).toUpperCase() !== "RUB" && !(sourceWallet && sourceWallet.quantity + 1e-9 >= fromAmount + fee);
     const costField = $("[data-source-cost-field]");
     if (costField) { costField.hidden = !needsSourceCost; costField.querySelector("input").required = needsSourceCost; }
     const rate = fromAmount > 0 && received > 0 ? (from === to ? 1 : fromAmount / received) : null;
-    container.textContent = rate ? `Фактический курс: ${money(rate, `${from}/${to}`)}${fee ? ` · комиссия ${money(fee, from)}` : ""}` : "Укажите обе суммы, чтобы увидеть фактический курс.";
+    container.textContent = rate ? `Фактический курс: ${money(rate, `${from}/${to}`)}${fee ? ` · комиссия ${money(fee, from)}` : ""}` : "Укажите сумму зачисления или курс.";
+    updateTopupChainPreview();
   } else if (type === "purchase") {
     const container = $("[data-purchase-rate]"), amount = Number(values.amount), spend = Number(values.spendAmount), fee = Number(values.feeSpend || 0);
     const rate = amount > 0 && spend > 0 ? amount / spend : null;
@@ -170,7 +247,7 @@ function updateFormPreviews() {
     } else if (conversion) conversion.textContent = "";
   }
 }
-function conversionLegEditorHtml(leg) { return `<div class="conversion-leg-editor" data-conversion-leg><b>${esc(leg.fromCurrency)} → ${esc(leg.toCurrency)}</b><label>Списать<input name="legFromAmount" type="number" min="0" step="any" value="${esc(leg.fromAmount)}"></label><label>Получить<input name="legReceived" type="number" min="0" step="any" value="${esc(leg.received)}"></label><label>Комиссия<input name="legFee" type="number" min="0" step="any" value="${esc(leg.fee || 0)}"></label></div>`; }
+function conversionLegEditorHtml(leg) { return `<div class="conversion-leg-editor" data-conversion-leg><b>${esc(leg.fromCurrency)} → ${esc(leg.toCurrency)}</b><label class="field">Списать<input name="legFromAmount" type="number" min="0" step="any" value="${esc(leg.fromAmount)}"></label><label class="field">Получить<input name="legReceived" type="number" min="0" step="any" value="${esc(leg.received)}"></label><label class="field">Комиссия<input name="legFee" type="number" min="0" step="any" value="${esc(leg.fee || 0)}"></label></div>`; }
 function refreshPurchaseSpendCurrencies() {
   const select = $("#dynamic-fields [name=spendCurrency]");
   if (!select) return;
@@ -183,6 +260,8 @@ function refreshPurchaseSpendCurrencies() {
 function resolveCurrencies(data) {
   for (const key of ["currency", "fromCurrency", "toCurrency"]) if (data[key] === "OTHER") data[key] = String(data[`${key}Other`] || "").trim().toUpperCase();
   for (const key of ["currencyOther", "fromCurrencyOther", "toCurrencyOther"]) delete data[key];
+  for (const key of Object.keys(data).filter(name => /^stageToCurrency_\d+$/.test(name))) if (data[key] === "OTHER") data[key] = String(data[`${key}Other`] || "").trim().toUpperCase();
+  for (const key of Object.keys(data).filter(name => /^stageToCurrency_\d+Other$/.test(name))) delete data[key];
   return data;
 }
 function setFormValue(name, value) {
@@ -193,12 +272,20 @@ function setFormValue(name, value) {
 function beginEdit(id) {
   const transaction = state.transactions.find(item => item.id === id); if (!transaction) return;
   editingTransaction = structuredClone(transaction); formDrafts.clear();
+  const topupLegs = transaction.type === "topup" ? (transaction.legs || []).filter(leg => leg.type === "exchange") : [];
+  topupStageCount = Math.max(0, topupLegs.length - 1);
   $("#route-select").value = transaction.routeId;
   $("#tx-form").date.value = transaction.date;
   $("#tx-form").note.value = transaction.note || "";
   selectOperationType(transaction.type, { remember: false, draft: false });
   if (transaction.type === "topup") {
-    for (const [key, value] of Object.entries({ fromCurrency: transaction.fromCurrency, fromAmount: transaction.fromAmount, toCurrency: transaction.toCurrency, received: transaction.received, fee: transaction.fee, sourceCostRub: transaction.sourceCostRub })) setFormValue(key, value);
+    const first = topupLegs[0];
+    for (const [key, value] of Object.entries({ fromCurrency: transaction.fromCurrency, fromAmount: transaction.fromAmount, toCurrency: first?.toCurrency || transaction.toCurrency, received: first?.received ?? transaction.received, fee: first?.fee ?? transaction.fee, sourceCostRub: transaction.sourceCostRub, firstStageMode: first?.destinationMode || "technical", firstStageService: first?.service || "" })) setFormValue(key, value);
+    const laterStages = topupLegs.slice(1).map(leg => ({ toCurrency: leg.toCurrency, received: leg.received, rate: leg.actualRate || (leg.fromAmount > 0 && leg.received > 0 ? leg.fromAmount / leg.received : ""), fee: leg.fee || 0, service: leg.service || "", destinationMode: leg.destinationMode || "technical" }));
+    renderTopupStageRows(laterStages);
+    laterStages.forEach((stage, index) => {
+      setFormValue(`stageToCurrency_${index}`, stage.toCurrency); setFormValue(`stageReceived_${index}`, stage.received); setFormValue(`stageRate_${index}`, stage.rate); setFormValue(`stageFee_${index}`, stage.fee); setFormValue(`stageService_${index}`, stage.service); setFormValue(`stageMode_${index}`, stage.destinationMode);
+    });
   } else if (transaction.type === "exchange") {
     for (const [key, value] of Object.entries({ fromCurrency: transaction.fromCurrency, amount: transaction.amount, toCurrency: transaction.toCurrency, received: transaction.received, fee: transaction.fee, referenceRate: transaction.referenceRate })) setFormValue(key, value);
   } else if (transaction.type === "purchase") {
@@ -214,6 +301,7 @@ function beginEdit(id) {
 }
 function cancelEdit() {
   editingTransaction = null; formDrafts.clear();
+  topupStageCount = 0;
   const form = $("#tx-form"); form.reset(); form.date.value = today();
   $("#form-title").textContent = "Новая операция"; form.querySelector(".submit-btn").innerHTML = "Добавить операцию <span>→</span>"; form.querySelector(".cancel-edit").hidden = true;
   selectOperationType("topup", { remember: false, draft: false });
@@ -222,9 +310,30 @@ $("#tx-form").addEventListener("submit", event => {
   event.preventDefault(); const data = resolveCurrencies(Object.fromEntries(new FormData(event.currentTarget).entries())), type = data.type;
   for (const key of ["amount", "received", "fee", "costRub", "sourceCostRub", "feeRub", "feeSpend", "spendAmount", "cashbackRub", "referenceRate", "fromAmount"]) if (data[key] !== undefined) data[key] = Number(data[key] || 0);
   let tx = { ...(editingTransaction || {}), ...data, id: editingTransaction?.id || createId(), createdAt: editingTransaction?.createdAt || Date.now() };
-  if (type === "topup") tx.actualRate = tx.fromCurrency === tx.toCurrency ? 1 : tx.fromAmount / tx.received;
-  if (type === "purchase") tx.actualRate = tx.amount / tx.spendAmount;
   try {
+  if (type === "topup") {
+    if (topupStageCount > 0) {
+      const firstReceived = Number(tx.received) > 0 ? Number(tx.received) : Number(tx.topupRate) > 0 ? tx.fromAmount / Number(tx.topupRate) : 0;
+      if (!(firstReceived > 0)) throw new Error("Укажите фактически зачисленную сумму или курс первого этапа.");
+      tx.received = firstReceived;
+      const legs = [{ type: "exchange", fromCurrency: tx.fromCurrency, fromAmount: tx.fromAmount, toCurrency: tx.toCurrency, received: firstReceived, fee: tx.fee || 0, service: tx.firstStageService || "", destinationMode: tx.firstStageMode || "technical" }];
+      for (let index = 0; index < topupStageCount; index++) {
+        const previous = legs.at(-1), toCurrency = tx[`stageToCurrency_${index}`], entered = Number(tx[`stageReceived_${index}`] || 0), stageRate = Number(tx[`stageRate_${index}`] || 0), received = entered > 0 ? entered : stageRate > 0 ? previous.received / stageRate : 0;
+        if (!(received > 0)) throw new Error(`Укажите сумму получения или курс этапа ${index + 2}.`);
+        legs.push({ type: "exchange", fromCurrency: previous.toCurrency, fromAmount: previous.received, toCurrency, received, fee: Number(tx[`stageFee_${index}`] || 0), service: tx[`stageService_${index}`] || "", destinationMode: index === topupStageCount - 1 ? "wallet" : tx[`stageMode_${index}`] || "technical", feeIncluded: true });
+      }
+      tx.legs = legs; tx.toCurrency = legs.at(-1).toCurrency; tx.received = legs.at(-1).received; tx.actualRate = tx.fromCurrency === tx.toCurrency ? 1 : tx.fromAmount / tx.received;
+    } else {
+      const enteredReceived = Number(tx.received || 0), topupRate = Number(tx.topupRate || 0);
+      tx.received = enteredReceived > 0 ? enteredReceived : topupRate > 0 ? tx.fromAmount / topupRate : 0;
+      if (!(tx.received > 0)) throw new Error("Укажите сумму зачисления или фактический курс.");
+      delete tx.legs; tx.actualRate = tx.fromCurrency === tx.toCurrency ? 1 : tx.fromAmount / tx.received;
+    }
+    delete tx.firstStageMode; delete tx.firstStageService;
+    delete tx.topupRate;
+    for (const key of Object.keys(tx).filter(name => /^stage(?:ToCurrency|Received|Rate|Fee|Service|Mode)_\d+$/.test(name))) delete tx[key];
+  }
+  if (type === "purchase") tx.actualRate = tx.amount / tx.spendAmount;
     if (type === "purchase") {
       const account = state.routes.find(item => item.id === tx.routeId), fundingCurrency = String(tx.fundingCurrency || tx.spendCurrency).toUpperCase();
       const oldExchangeLegs = (editingTransaction?.legs || []).filter(leg => leg.type === "exchange");
@@ -256,7 +365,7 @@ $("#tx-form").addEventListener("submit", event => {
     } else transactions = [...state.transactions, tx];
     calculateLedger({ ...state, transactions });
     state.transactions = transactions; const wasEditing = Boolean(editingTransaction); editingTransaction = null; formDrafts.clear(); persist(wasEditing ? "Операция обновлена" : "Операция записана");
-    event.currentTarget.reset(); event.currentTarget.date.value = today(); $("#form-title").textContent = "Новая операция"; event.currentTarget.querySelector(".submit-btn").innerHTML = "Добавить операцию <span>→</span>"; event.currentTarget.querySelector(".cancel-edit").hidden = true; selectOperationType("topup", { remember: false, draft: false });
+    event.currentTarget.reset(); event.currentTarget.date.value = today(); topupStageCount = 0; $("#form-title").textContent = "Новая операция"; event.currentTarget.querySelector(".submit-btn").innerHTML = "Добавить операцию <span>→</span>"; event.currentTarget.querySelector(".cancel-edit").hidden = true; selectOperationType("topup", { remember: false, draft: false });
   } catch (error) {
     toast(error.message);
   }

@@ -29,7 +29,53 @@ export function calculateLedger(data) {
       if (fee > 0) { fees.count++; if (basis != null) fees.rubEquivalent += basis * fee / (amount + fee); }
       return { ...leg, fromCurrency: from, fromAmount: amount, toCurrency: to, received, fee, basisRub: basis };
     };
+    const processTopupChain = legs => {
+      if (!legs.length) throw new Error("Укажите хотя бы один этап пополнения");
+      const first = legs[0], parentFrom = currency(tx.fromCurrency || first.fromCurrency), parentAmount = num(tx.fromAmount ?? tx.costRub ?? first.fromAmount, "Списано");
+      if (currency(first.fromCurrency) !== parentFrom || Math.abs(Number(first.fromAmount) - parentAmount) > EPSILON) throw new Error("Первый этап должен начинаться с исходной валюты и суммы пополнения");
+      const firstFee = num(first.fee || 0, "Комиссия первого этапа"), sourceWallet = wallets[key(route.id, parentFrom)];
+      let carriedBasis, firstFeeBasis = 0;
+      if (!tx.legacyTopup && sourceWallet && sourceWallet.quantity + EPSILON >= parentAmount + firstFee) {
+        carriedBasis = withdraw(parentFrom, parentAmount + firstFee, "многоэтапное пополнение");
+        firstFeeBasis = carriedBasis == null ? null : parentAmount + firstFee ? carriedBasis * firstFee / (parentAmount + firstFee) : 0;
+      } else {
+        const sourceCost = parentFrom === "RUB" ? parentAmount : num(tx.sourceCostRub || 0, "Рублёвая оценка списания");
+        if (parentFrom !== "RUB" && sourceCost <= 0) throw new Error(`Для внешнего списания в ${parentFrom} укажите рублёвую оценку или сначала пополните ${parentFrom} на этом маршруте`);
+        firstFeeBasis = parentFrom === "RUB" ? firstFee : parentAmount ? sourceCost * firstFee / parentAmount : 0;
+        carriedBasis = sourceCost + firstFeeBasis;
+      }
+      if (firstFee > 0) { fees.count++; if (firstFeeBasis != null) fees.rubEquivalent += firstFeeBasis; }
+      let carriedAmount = parentAmount, carriedCurrency = parentFrom, carriedMode = "source";
+      const processed = [];
+      for (let index = 0; index < legs.length; index++) {
+        const leg = legs[index], from = currency(leg.fromCurrency), to = currency(leg.toCurrency), fromAmount = num(leg.fromAmount, `Этап ${index + 1}: списано`), received = num(leg.received, `Этап ${index + 1}: получено`), fee = num(leg.fee || 0, `Этап ${index + 1}: комиссия`);
+        if (!from || !to || from === to || fromAmount <= 0 || received <= 0) throw new Error(`Этап ${index + 1}: укажите разные валюты и суммы больше нуля`);
+        if (from !== carriedCurrency) throw new Error(`Нарушена цепочка пополнения на этапе ${index + 1}: ожидалась валюта ${carriedCurrency}`);
+        if (index > 0) {
+          if (fromAmount > carriedAmount + EPSILON) throw new Error(`На этапе ${index + 1} списывается больше, чем получено на предыдущем этапе`);
+          if (carriedMode === "technical" && Math.abs(fromAmount - carriedAmount) > EPSILON) throw new Error(`Технический этап ${index}: следующему этапу нужно передать всю сумму ${carriedAmount} ${carriedCurrency}`);
+          carriedBasis = carriedMode === "wallet" ? withdraw(from, fromAmount, `этап ${index + 1} пополнения`) : carriedBasis;
+          if (fromAmount < carriedAmount - EPSILON && carriedMode !== "wallet") throw new Error("Остаток технической валюты нельзя оставить без отдельного реального баланса");
+        }
+        const feeBasis = fee && carriedBasis != null && fromAmount ? carriedBasis * fee / fromAmount : fee ? null : 0;
+        if (index > 0 && fee > 0) { fees.count++; if (feeBasis != null) fees.rubEquivalent += feeBasis; }
+        const mode = index === legs.length - 1 ? "wallet" : leg.destinationMode === "wallet" ? "wallet" : "technical";
+        if (mode === "wallet") {
+          const output = ensureWallet(wallets, route.id, to); output.quantity += received; output.basisRub = output.basisRub == null || carriedBasis == null ? null : output.basisRub + carriedBasis;
+        }
+        processed.push({ ...leg, type: "exchange", fromCurrency: from, fromAmount, toCurrency: to, received, fee, destinationMode: mode, basisRub: carriedBasis, actualRate: fromAmount / received });
+        carriedAmount = received; carriedCurrency = to; carriedMode = mode;
+      }
+      const last = processed.at(-1), overallRate = parentFrom === last.toCurrency ? 1 : parentAmount / last.received;
+      return { legs: processed, fromCurrency: parentFrom, fromAmount: parentAmount, toCurrency: last.toCurrency, received: last.received, actualRate: overallRate };
+    };
     if (tx.type === "topup") {
+      const chainLegs = (tx.legs || []).filter(leg => leg.type === "exchange");
+      if (chainLegs.length) {
+        const chain = processTopupChain(chainLegs);
+        if (currency(tx.toCurrency || tx.currency) !== chain.toCurrency || Math.abs(Number(tx.received ?? tx.amount) - chain.received) > EPSILON) throw new Error("Итоговое зачисление должно совпадать с последним этапом цепочки");
+        transactionMetrics[tx.id] = { actualRate: chain.actualRate, fromCurrency: chain.fromCurrency, fromAmount: chain.fromAmount, toCurrency: chain.toCurrency, received: chain.received, legs: chain.legs };
+      } else {
       const from = currency(tx.fromCurrency || "RUB"), fromAmount = num(tx.fromAmount ?? tx.costRub ?? tx.amount, "Списано"), to = currency(tx.toCurrency || tx.currency), received = num(tx.received ?? tx.amount, "Зачислено"), fee = num(tx.fee || 0, "Комиссия");
       if (!from || !to || received <= 0 || fromAmount <= 0) throw new Error("Укажите валюты и суммы больше нуля");
       const sourceWallet = wallets[key(route.id, from)];
@@ -47,6 +93,7 @@ export function calculateLedger(data) {
       const wallet = ensureWallet(wallets, route.id, to); wallet.quantity += received; wallet.basisRub = wallet.basisRub == null ? null : wallet.basisRub + basis;
       if (fee > 0) { fees.count++; if (feeBasis != null) fees.rubEquivalent += feeBasis; }
       transactionMetrics[tx.id] = { actualRate: from === to ? 1 : fromAmount / received, fromCurrency: from, fromAmount, toCurrency: to, received };
+      }
     } else if (tx.type === "exchange") {
       const from = currency(tx.fromCurrency), to = currency(tx.toCurrency), amount = num(tx.amount, "Сумма обмена"), received = num(tx.received, "Получено"), fee = num(tx.fee || 0, "Комиссия");
       if (!from || !to || from === to || received <= 0) throw new Error("Укажите разные валюты и сумму зачисления больше нуля");

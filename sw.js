@@ -1,4 +1,4 @@
-const CACHE = "currency-route-v7";
+const CACHE = "currency-route-v8";
 const ASSETS = ["./", "./index.html", "./manifest.webmanifest", "./src/ui/styles.css", "./src/ui/app.js", "./src/config.js", "./src/core/ledger.js", "./src/core/conversion.js", "./src/core/transaction-edit.js", "./src/storage/store.js"];
 self.addEventListener("install", event => event.waitUntil(Promise.all([caches.open(CACHE).then(cache => cache.addAll(ASSETS)), self.skipWaiting()])));
 self.addEventListener("activate", event => event.waitUntil(Promise.all([caches.keys().then(keys => Promise.all(keys.filter(key => key.startsWith("currency-route-") && key !== CACHE).map(key => caches.delete(key)))), self.clients.claim()])));
