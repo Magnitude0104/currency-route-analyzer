@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101a2d">
+  <meta name="description" content="Локальный анализатор валютных маршрутов, карт и расходов за границей">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="data:,">
+  <title>Currency Route Analyzer</title>
+  <link rel="stylesheet" href="src/ui/styles.css">
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <a class="brand" href="#"><span class="brand-mark">↗</span><span>Currency <b>Route</b><small>PERSONAL ANALYZER</small></span></a>
+      <div class="header-actions"><button id="theme-toggle" class="icon-btn" aria-label="Переключить тему">☼</button><button id="export-btn" class="button button-quiet">Экспорт</button><button id="import-btn" class="button button-quiet">Импорт</button><input id="import-file" type="file" accept="application/json,.json" hidden></div>
+    </header>
+    <main>
+      <section class="intro"><div><div class="eyebrow">ВАШИ ДЕНЬГИ · ВАШИ ПРАВИЛА</div><h1>Путь каждой валюты<br>под контролем.</h1><p>Записывайте обмены и покупки — приложение посчитает реальный курс, комиссии и остатки.</p></div><div class="intro-orbit"><span>₽</span><i>→</i><span>＄</span><i>→</i><span>€</span></div></section>
+      <section class="summary-grid" id="summary"></section>
+      <section class="panel routes-panel"><div class="section-heading"><div><div class="eyebrow">СРАВНЕНИЕ</div><h2>Карты и маршруты</h2></div><button id="add-route" class="button button-primary">＋ Добавить карту</button></div><div id="routes" class="route-list"></div></section>
+      <section class="workspace-grid">
+        <section class="panel entry-panel"><div class="section-heading"><div><div class="eyebrow">РУЧНОЙ ВВОД</div><h2>Новая операция</h2></div></div>
+          <form id="tx-form" class="form-grid">
+            <label class="field field-wide">Карта / маршрут<select name="routeId" id="route-select" required></select></label>
+            <label class="field">Тип операции<select name="type" id="type-select"><option value="topup">Пополнение</option><option value="exchange">Обмен валюты</option><option value="purchase">Покупка</option><option value="reward">Награда / cashback</option></select></label>
+            <label class="field">Дата<input name="date" type="date" required></label>
+            <div class="dynamic-fields field-wide" id="dynamic-fields"></div>
+            <label class="field field-wide">Заметка <span class="optional">необязательно</span><input name="note" maxlength="120" placeholder="Например, обмен в аэропорту"></label>
+            <button class="button button-primary field-wide submit-btn" type="submit">Добавить операцию <span>→</span></button>
+          </form>
+          <div class="form-hint">💾 Данные сохраняются только в этом браузере.</div>
+        </section>
+        <section class="panel history-panel"><div class="section-heading"><div><div class="eyebrow">ЖУРНАЛ</div><h2>Последние операции</h2></div><span class="count-pill" id="tx-count">0</span></div><div id="history" class="history-list"></div></section>
+      </section>
+      <section class="panel analytics-panel"><div class="section-heading"><div><div class="eyebrow">АНАЛИТИКА</div><h2>Покупки по маршрутам</h2></div><span class="muted">Рублёвая себестоимость</span></div><div id="chart" class="chart"></div><p class="footnote">Расходы учитывают только валюту, потраченную на покупки. Неизрасходованные остатки остаются на балансе.</p></section>
+    </main>
+    <footer><span>Currency Route Analyzer</span><span>Локально · Приватно · Офлайн</span></footer>
+  </div>
+  <div id="toast" class="toast" role="status"></div>
+  <script type="module" src="src/ui/app.js"></script>
+</body>
+</html>

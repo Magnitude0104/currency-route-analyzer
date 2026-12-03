@@ -1,0 +1,10 @@
+{
+  "name": "Currency Route Analyzer",
+  "short_name": "Route Analyzer",
+  "description": "Анализ валютных маршрутов и расходов",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f4f6fb",
+  "theme_color": "#101a2d",
+  "lang": "ru"
+}
