@@ -39,21 +39,6 @@
     <footer><span>Currency Route Analyzer</span><span>Локально · Приватно · Офлайн</span></footer>
   </div>
   <div id="toast" class="toast" role="status"></div>
-  <dialog id="conversion-dialog" class="conversion-dialog">
-    <form id="conversion-form" class="conversion-form">
-      <div class="section-heading"><div><div class="eyebrow">ПЕРЕД ПОКУПКОЙ</div><h2>Обмен валюты</h2></div><button id="conversion-close" class="icon-btn" type="button" aria-label="Закрыть">×</button></div>
-      <p class="conversion-help" id="conversion-help"></p>
-      <label class="field">Списать с баланса<select id="conversion-source" required></select></label>
-      <div class="dynamic-fields">
-        <label class="field">Сумма списания<input id="conversion-amount" type="number" min="0.00000001" step="any" required></label>
-        <label class="field">Комиссия в валюте списания<input id="conversion-fee" type="number" min="0" step="any" value="0"></label>
-        <label class="field">Валюта зачисления<select id="conversion-target"></select></label>
-        <label class="field">Курс · зачисляется за 1<input id="conversion-rate" type="number" min="0.00000001" step="any" required></label>
-      </div>
-      <div class="conversion-preview" id="conversion-preview"></div>
-      <div class="conversion-actions"><button id="conversion-cancel" class="button button-quiet" type="button">Отмена</button><button class="button button-primary" type="submit" id="conversion-confirm">Подтвердить обмен</button></div>
-    </form>
-  </dialog>
   <script type="module" src="src/ui/app.js"></script>
 </body>
 </html>

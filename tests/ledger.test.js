@@ -14,7 +14,7 @@ test("purchase spends only the cost of the purchased share; remaining currency r
   assert.equal(result.wallets.find(w => w.currency === "USD").quantity, 30);
   assert.equal(result.wallets.find(w => w.currency === "USD").basisRub, 300);
   assert.equal(result.wallets.find(w => w.currency === "RUB").quantity, 500);
-  assert.equal(result.purchases[0].effectiveRate, 10);
+  assert.equal(result.purchases[0].effectiveRate, 1);
 });
 
 test("arbitrary multi-stage route carries cost through each exchange", () => {
@@ -39,7 +39,7 @@ test("exchange fee is accounted once and purchase cashback reduces effective cos
   assert.equal(result.totalSpentRub, 540);
   assert.equal(result.fees.rubEquivalent, 110);
   assert.equal(result.wallets.find(w => w.currency === "USD").basisRub, 550);
-  assert.equal(result.purchases[0].effectiveRate, 10.8);
+  assert.equal(result.purchases[0].effectiveRate, 1);
 });
 
 test("insufficient balance fails instead of producing negative currency", () => {
@@ -54,8 +54,8 @@ test("effective rates are kept separate for different purchase currencies", () =
     tx("4", "purchase", { currency: "USD", amount: 20, feeRub: 0, cashbackRub: 0 }),
     tx("5", "purchase", { currency: "EUR", amount: 20, feeRub: 0, cashbackRub: 0 })
   ] });
-  assert.equal(result.routeMetrics[route.id].effectiveRates.USD, 10);
-  assert.equal(result.routeMetrics[route.id].effectiveRates.EUR, 10);
+  assert.equal(result.routeMetrics[route.id].effectiveRates["USD/USD"], 1);
+  assert.equal(result.routeMetrics[route.id].effectiveRates["EUR/EUR"], 1);
 });
 
 
@@ -115,7 +115,7 @@ test("purchase succeeds from an existing GEL balance", () => {
   assert.equal(result.purchases.length, 1);
 });
 
-test("purchase with only USD available is rejected until an explicit conversion is recorded", () => {
+test("legacy purchase without a separate debit currency still requires its recorded purchase currency", () => {
   const state = { routes: [route], transactions: [tx("1", "topup", { fromCurrency: "RUB", fromAmount: 3000, toCurrency: "USD", received: 35.19, fee: 0 })] };
   assert.throws(() => calculateLedger({ ...state, transactions: [...state.transactions, tx("2", "purchase", { currency: "GEL", amount: 50 })] }), /недостаточно GEL/);
 });
@@ -160,4 +160,65 @@ test("same-currency top-up reports a unit rate", () => {
   const result = calculateLedger({ routes: [route], transactions: [tx("1", "topup", { fromCurrency: "RUB", fromAmount: 100, toCurrency: "RUB", received: 100, fee: 0 })] });
   assert.equal(result.transactionMetrics["1"].actualRate, 1);
   assert.equal(result.wallets.find(w => w.currency === "RUB").quantity, 100);
+});
+const purchaseSetup = () => tx("1", "topup", { fromCurrency: "RUB", fromAmount: 3000, toCurrency: "USD", received: 35.19, fee: 0 });
+const cardPurchase = (id, fields) => tx(id, "purchase", { feeSpend: 0, cashbackRub: 0, ...fields });
+
+test("GEL purchase uses the actual USD debit, not a GEL wallet", () => {
+  const result = calculateLedger({ routes: [route], transactions: [purchaseSetup(), cardPurchase("2", { currency: "GEL", amount: 50, spendCurrency: "USD", spendAmount: 20.15 })] });
+  assert.equal(result.wallets.find(w => w.currency === "USD").quantity, 15.04);
+  assert.equal(result.wallets.some(w => w.currency === "GEL"), false);
+  assert.equal(result.purchases[0].actualRate, 50 / 20.15);
+});
+
+test("AMD purchase is charged to USD and leaves AMD balance untouched", () => {
+  const result = calculateLedger({ routes: [route], transactions: [purchaseSetup(), cardPurchase("2", { currency: "AMD", amount: 5000, spendCurrency: "USD", spendAmount: 12 })] });
+  assert.ok(Math.abs(result.wallets.find(w => w.currency === "USD").quantity - 23.19) < 1e-10);
+  assert.equal(result.wallets.some(w => w.currency === "AMD"), false);
+  assert.equal(result.purchases[0].actualRate, 5000 / 12);
+});
+
+test("EUR purchase is charged to USD without requiring an EUR balance", () => {
+  const result = calculateLedger({ routes: [route], transactions: [purchaseSetup(), cardPurchase("2", { currency: "EUR", amount: 20, spendCurrency: "USD", spendAmount: 23 })] });
+  assert.ok(Math.abs(result.wallets.find(w => w.currency === "USD").quantity - 12.19) < 1e-10);
+  assert.equal(result.wallets.some(w => w.currency === "EUR"), false);
+});
+
+test("purchase checks and decreases only the selected card debit currency", () => {
+  const base = { routes: [route], transactions: [purchaseSetup()] };
+  assert.throws(() => calculateLedger({ ...base, transactions: [...base.transactions, cardPurchase("2", { currency: "GEL", amount: 500, spendCurrency: "USD", spendAmount: 40 })] }), /недостаточно USD/);
+  const result = calculateLedger({ ...base, transactions: [...base.transactions, cardPurchase("2", { currency: "GEL", amount: 500, spendCurrency: "USD", spendAmount: 20 })] });
+  assert.ok(Math.abs(result.wallets.find(w => w.currency === "USD").quantity - 15.19) < 1e-10);
+  assert.equal(result.wallets.some(w => w.currency === "GEL"), false);
+});
+
+test("separate purchase commission is deducted once and included in total card expenses", () => {
+  const result = calculateLedger({ routes: [route], transactions: [purchaseSetup(), cardPurchase("2", { currency: "GEL", amount: 50, spendCurrency: "USD", spendAmount: 20.15, feeSpend: 0.2 })] });
+  const unitCost = 3000 / 35.19;
+  assert.ok(Math.abs(result.wallets.find(w => w.currency === "USD").quantity - 14.84) < 1e-10);
+  assert.ok(Math.abs(result.totalSpentRub - 20.35 * unitCost) < 1e-8);
+  assert.ok(Math.abs(result.fees.rubEquivalent - 0.2 * unitCost) < 1e-8);
+  assert.ok(Math.abs(result.purchases[0].totalDebit - 20.35) < 1e-10);
+});
+
+test("purchase pair course and route expenses are based on the actual debit", () => {
+  const result = calculateLedger({ routes: [route], transactions: [purchaseSetup(), cardPurchase("2", { currency: "GEL", amount: 50, spendCurrency: "USD", spendAmount: 20.15 })] });
+  assert.equal(result.transactionMetrics["2"].actualRate, 50 / 20.15);
+  assert.equal(result.routeMetrics[route.id].effectiveRates["GEL/USD"], 50 / 20.15);
+  assert.ok(Math.abs(result.totalSpentRub - 20.15 * (3000 / 35.19)) < 1e-8);
+});
+
+test("old purchase records migrate to same-currency actual debit without losing legacy fees", async () => {
+  const { migrateTransaction, parseBackup } = await import("../src/storage/store.js");
+  const old = tx("1", "purchase", { currency: "USD", amount: 10, feeRub: 5, cashbackRub: 0 });
+  const migrated = migrateTransaction(old);
+  assert.equal(migrated.spendCurrency, "USD");
+  assert.equal(migrated.spendAmount, 10);
+  assert.equal(migrated.feeRub, 5);
+  assert.equal(old.spendCurrency, undefined);
+  const backup = parseBackup(JSON.stringify({ version: 1, routes: [route], transactions: [old] }));
+  assert.equal(backup.transactions[0].spendCurrency, "USD");
+  assert.equal(backup.transactions[0].feeRub, 5);
+  const result = calculateLedger({ routes: [route], transactions: [purchaseSetup(), migrated] });
+  assert.ok(Math.abs(result.wallets.find(w => w.currency === "USD").quantity - 25.19) < 1e-10);
 });

@@ -6,7 +6,7 @@ const ensureWallet = (wallets, routeId, currency) => { const id = key(routeId, c
 export function calculateLedger(data) {
   const wallets = {}, purchases = [], transactionMetrics = {}, routeMetrics = {}, fees = { count: 0, rubEquivalent: 0 }, spread = { rubEquivalent: 0, percentWeighted: 0, referenceValue: 0 }, rewards = { cashbackRub: 0, points: 0 };
   const routes = new Map((data.routes || []).map(route => [route.id, route]));
-  for (const route of data.routes || []) routeMetrics[route.id] = { spentRub: 0, currenciesBought: {}, spentByCurrencyRub: {}, boughtByCurrency: {}, effectiveRates: {} };
+  for (const route of data.routes || []) routeMetrics[route.id] = { spentRub: 0, spentByPairRub: {}, purchaseAmountsByPair: {}, debitAmountsByPair: {}, effectiveRates: {} };
   const transactions = [...(data.transactions || [])].sort((a,b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
   for (const tx of transactions) {
     const route = routes.get(tx.routeId); if (!route) throw new Error(`Не найдена карта для операции ${tx.id}`);
@@ -52,15 +52,23 @@ export function calculateLedger(data) {
         spread.referenceValue += basis * amount / (amount + fee);
       }
     } else if (tx.type === "purchase") {
-      const c = currency(tx.currency), amount = num(tx.amount, "Сумма покупки"), basis = withdraw(c, amount, "покупка");
+      const c = currency(tx.currency), amount = num(tx.amount, "Сумма покупки"), spendCurrency = currency(tx.spendCurrency || c), spendAmount = num(tx.spendAmount ?? amount, "Фактическое списание"), feeSpend = num(tx.feeSpend || 0, "Отдельная комиссия");
+      if (!c || !spendCurrency || amount <= 0 || spendAmount <= 0) throw new Error("Укажите валюты и суммы покупки и списания больше нуля");
+      const basis = withdraw(spendCurrency, spendAmount + feeSpend, "покупка");
       const feeRub = num(tx.feeRub || 0, "Комиссия в рублях"), cashbackRub = num(tx.cashbackRub || 0, "Cashback в рублях");
+      const feeBasisRub = feeSpend && spendAmount + feeSpend ? basis * feeSpend / (spendAmount + feeSpend) : 0;
       const effectiveCost = Math.max(0, basis + feeRub - cashbackRub);
-      const item = { ...tx, currency: c, basisRub: basis, feeRub, cashbackRub, effectiveCost, effectiveRate: amount ? effectiveCost / amount : 0 };
-      purchases.push(item); metric.spentRub += effectiveCost; metric.currenciesBought[c] = (metric.currenciesBought[c] || 0) + amount;
-      metric.spentByCurrencyRub[c] = (metric.spentByCurrencyRub[c] || 0) + effectiveCost;
-      metric.boughtByCurrency[c] = (metric.boughtByCurrency[c] || 0) + amount;
+      const actualRate = amount / spendAmount;
+      const pair = `${c}/${spendCurrency}`;
+      const item = { ...tx, currency: c, amount, spendCurrency, spendAmount, feeSpend, totalDebit: spendAmount + feeSpend, basisRub: basis, feeBasisRub, feeRub, cashbackRub, effectiveCost, actualRate, effectiveRate: actualRate };
+      purchases.push(item); metric.spentRub += effectiveCost;
+      metric.spentByPairRub[pair] = (metric.spentByPairRub[pair] || 0) + effectiveCost;
+      metric.purchaseAmountsByPair[pair] = (metric.purchaseAmountsByPair[pair] || 0) + amount;
+      metric.debitAmountsByPair[pair] = (metric.debitAmountsByPair[pair] || 0) + spendAmount;
+      if (feeSpend > 0) { fees.count++; fees.rubEquivalent += feeBasisRub; }
       if (feeRub > 0) { fees.count++; fees.rubEquivalent += feeRub; }
       rewards.cashbackRub += cashbackRub;
+      transactionMetrics[tx.id] = { actualRate, currency: c, amount, spendCurrency, spendAmount, feeSpend, totalDebit: spendAmount + feeSpend };
     } else if (tx.type === "reward") {
       const c = currency(tx.currency), amount = num(tx.amount, "Сумма награды"), kind = tx.rewardKind || "cashback";
       const wallet = ensureWallet(wallets, route.id, c); wallet.quantity += amount;
@@ -68,7 +76,7 @@ export function calculateLedger(data) {
       else rewards.cashbackRub += c === "RUB" ? amount : 0;
     } else throw new Error(`Неизвестный тип операции: ${tx.type}`);
   }
-  for (const metric of Object.values(routeMetrics)) for (const currency of Object.keys(metric.boughtByCurrency)) metric.effectiveRates[currency] = metric.spentByCurrencyRub[currency] / metric.boughtByCurrency[currency];
+  for (const metric of Object.values(routeMetrics)) for (const pair of Object.keys(metric.purchaseAmountsByPair)) metric.effectiveRates[pair] = metric.purchaseAmountsByPair[pair] / metric.debitAmountsByPair[pair];
   spread.percentWeighted = spread.referenceValue ? spread.rubEquivalent / spread.referenceValue * 100 : 0;
   return { wallets: Object.values(wallets).map(wallet => ({ ...wallet, unitCostRub: wallet.quantity ? wallet.basisRub / wallet.quantity : null })).filter(wallet => wallet.quantity > EPSILON), purchases, transactionMetrics, routeMetrics, fees, spread, rewards, totalSpentRub: Object.values(routeMetrics).reduce((sum, item) => sum + item.spentRub, 0) };
 }

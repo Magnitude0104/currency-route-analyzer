@@ -1,6 +1,14 @@
 const STORAGE_KEY = "currency-route-analyzer";
 export const emptyState = () => ({ version: 1, settings: { theme: "light" }, routes: [], transactions: [] });
 export function migrateTransaction(tx) {
+  if (tx.type === "purchase" && !tx.spendCurrency) return {
+    ...tx,
+    legacyPurchase: true,
+    spendCurrency: tx.currency || "RUB",
+    spendAmount: Number(tx.amount),
+    feeSpend: 0,
+    actualRate: 1
+  };
   if (tx.type !== "topup" || tx.fromCurrency) return { ...tx };
   return {
     ...tx,
