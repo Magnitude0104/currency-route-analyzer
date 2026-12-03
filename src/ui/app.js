@@ -1,6 +1,6 @@
 import { calculateLedger, createId } from "../core/ledger.js";
 import { emptyState, loadState, saveState, exportState, parseBackup, migrateAccount } from "../storage/store.js";
-import { findConversionPath, buildConversionLegs } from "../core/conversion.js";
+import { findConversionPath, buildConversionLegs, buildActualConversionLeg } from "../core/conversion.js";
 import { APP_VERSION } from "../config.js";
 import { hasFinancialChanges, replaceTransaction } from "../core/transaction-edit.js";
 
@@ -151,7 +151,15 @@ function updateFormPreviews() {
       const path = findConversionPath(route, values.fundingCurrency, values.spendCurrency);
       const oldLegs = (editingTransaction?.legs || []).filter(leg => leg.type === "exchange");
       if (!path && oldLegs.length) conversion.innerHTML = oldLegs.map(conversionLegEditorHtml).join("");
-      else if (!path) conversion.textContent = `Нет правила ${values.fundingCurrency} → ${values.spendCurrency}; настройте его для счёта.`;
+      else if (!path && Number(values.fundingAmount) > 0 && spend > 0) {
+        const displayed = conversion.querySelector("[data-conversion-leg]");
+        const fromAmount = displayed ? Number(displayed.querySelector("[name=legFromAmount]").value || 0) : Number(values.fundingAmount);
+        const received = displayed ? Number(displayed.querySelector("[name=legReceived]").value || 0) : spend;
+        const fee = displayed ? Number(displayed.querySelector("[name=legFee]").value || 0) : 0;
+        conversion.innerHTML = conversionLegEditorHtml({ fromCurrency: values.fundingCurrency, fromAmount, toCurrency: values.spendCurrency, received, fee });
+        conversion.insertAdjacentHTML("beforeend", `<small class="conversion-actual-hint">Фактическая конвертация по введённым суммам · курс ${money(fromAmount / received, `${values.fundingCurrency}/${values.spendCurrency}`)}</small>`);
+      }
+      else if (!path) conversion.textContent = `Введите фактическую сумму в валюте источника — курс ${values.fundingCurrency} → ${values.spendCurrency} будет рассчитан по двум суммам.`;
       else try {
         const displayed = [...conversion.querySelectorAll("[data-conversion-leg]")].map(row => ({ fromAmount: Number(row.querySelector("[name=legFromAmount]").value || 0), received: Number(row.querySelector("[name=legReceived]").value || 0), fee: Number(row.querySelector("[name=legFee]").value || 0) }));
         const overrides = displayed.length ? displayed : oldLegs.map(leg => ({ fromAmount: leg.fromAmount, received: leg.received, fee: leg.fee || 0 }));
@@ -228,6 +236,7 @@ $("#tx-form").addEventListener("submit", event => {
       if (fundingCurrency !== tx.spendCurrency) {
         const path = findConversionPath(account, fundingCurrency, tx.spendCurrency);
         if (path) tx.legs = buildConversionLegs({ path, sourceAmount: tx.fundingAmount, targetAmount: tx.spendAmount, overrides: conversionOverrides });
+        else if (Number(tx.fundingAmount) > 0 && tx.spendAmount > 0 && conversionOverrides.length === 1) tx.legs = [buildActualConversionLeg({ fromCurrency: fundingCurrency, fromAmount: conversionOverrides[0].fromAmount || tx.fundingAmount, toCurrency: tx.spendCurrency, toAmount: conversionOverrides[0].received || tx.spendAmount, fee: conversionOverrides[0].fee })];
         else if (editingTransaction && oldExchangeLegs.length && conversionOverrides.length === oldExchangeLegs.length) {
           tx.legs = oldExchangeLegs.map((leg, index) => ({ ...leg, fromAmount: conversionOverrides[index].fromAmount, received: conversionOverrides[index].received, fee: conversionOverrides[index].fee }));
         } else throw new Error("Нет правила конвертации. Добавьте правило в настройках счёта.");

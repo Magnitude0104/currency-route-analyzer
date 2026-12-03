@@ -43,6 +43,15 @@ export function findConversionPath(account, fromCurrency, toCurrency) {
   return null;
 }
 
+export function buildActualConversionLeg({ fromCurrency, fromAmount, toCurrency, toAmount, fee = 0 }) {
+  const from = String(fromCurrency || "").trim().toUpperCase(), to = String(toCurrency || "").trim().toUpperCase();
+  const source = Number(fromAmount), received = Number(toAmount), commission = Number(fee || 0);
+  if (!from || !to || from === to) throw new Error("Для фактической конвертации выберите разные валюты");
+  if (!(source > 0) || !(received > 0) || !Number.isFinite(source) || !Number.isFinite(received)) throw new Error("Введите фактические суммы до и после конвертации");
+  if (!Number.isFinite(commission) || commission < 0) throw new Error("Комиссия должна быть неотрицательной");
+  return { type: "exchange", fromCurrency: from, fromAmount: source, toCurrency: to, received, fee: commission, pricing: "actual", actualRate: source / received };
+}
+
 export function buildConversionLegs({ path, sourceAmount = 0, targetAmount = 0, overrides = [] }) {
   if (!path?.length) return [];
   const source = Number(sourceAmount || 0), target = Number(targetAmount || 0);

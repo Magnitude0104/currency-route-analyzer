@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { findConversionPath, convertByRule, buildConversionLegs } from "../src/core/conversion.js";
+import { findConversionPath, convertByRule, buildConversionLegs, buildActualConversionLeg } from "../src/core/conversion.js";
 import { calculateLedger } from "../src/core/ledger.js";
 import { migrateAccount, parseBackup } from "../src/storage/store.js";
 
@@ -40,6 +40,19 @@ test("configured actual target amount overrides the last calculated conversion s
   const [leg] = buildConversionLegs({ path: findConversionPath(account, "RUB", "USD"), sourceAmount: 1000, targetAmount: 20 });
   assert.equal(leg.received, 20);
   assert.equal(leg.pricing, "actual");
+});
+
+test("a purchase may use an actual USDT to USD conversion without a configured rule", () => {
+  const topup = tx("1", "topup", { fromCurrency: "RUB", fromAmount: 1000, toCurrency: "USDT", received: 11.9388, fee: 0 });
+  const actualLeg = buildActualConversionLeg({ fromCurrency: "USDT", fromAmount: 1.1865, toCurrency: "USD", toAmount: 1.17 });
+  const purchase = tx("2", "purchase", { currency: "GEL", amount: 2.99, spendCurrency: "USD", spendAmount: 1.17, legs: [actualLeg] });
+  const result = calculateLedger({ routes: [{ id: "a", name: "Bybit" }], transactions: [topup, purchase] });
+  const expectedCost = 1.1865 * (1000 / 11.9388);
+  assert.equal(actualLeg.actualRate, 1.1865 / 1.17);
+  assert.ok(Math.abs(result.purchases[0].costBeforeCashbackRub - expectedCost) < 1e-8);
+  assert.ok(Math.abs(result.purchases[0].effectiveRateBeforeCashback - expectedCost / 2.99) < 1e-8);
+  assert.ok(Math.abs(result.wallets.find(wallet => wallet.currency === "USDT").quantity - (11.9388 - 1.1865)) < 1e-10);
+  assert.equal(result.wallets.some(wallet => wallet.currency === "USD" || wallet.currency === "GEL"), false);
 });
 
 test("conversion commission is withdrawn and included exactly once", () => {
