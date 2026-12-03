@@ -1,7 +1,23 @@
 const STORAGE_KEY = "currency-route-analyzer";
 export const emptyState = () => ({ version: 1, settings: { theme: "light" }, routes: [], transactions: [] });
+export function migrateTransaction(tx) {
+  if (tx.type !== "topup" || tx.fromCurrency) return { ...tx };
+  return {
+    ...tx,
+    legacyTopup: true,
+    fromCurrency: "RUB",
+    fromAmount: Number(tx.costRub ?? tx.amount),
+    toCurrency: tx.currency || "RUB",
+    received: Number(tx.amount),
+    fee: 0,
+    actualRate: Number(tx.costRub ?? tx.amount) / (Number(tx.amount) || 1)
+  };
+}
+function migrateState(data) {
+  return { version: 1, settings: { ...emptyState().settings, ...data.settings }, routes: data.routes, transactions: data.transactions.map(migrateTransaction) };
+}
 export function loadState() {
-  try { const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY)); if (parsed?.version === 1 && Array.isArray(parsed.routes) && Array.isArray(parsed.transactions)) return parsed; }
+  try { const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY)); if (parsed?.version === 1 && Array.isArray(parsed.routes) && Array.isArray(parsed.transactions)) return migrateState(parsed); }
   catch { /* corrupted local value: start clean; import remains available */ }
   return emptyState();
 }
@@ -10,5 +26,5 @@ export function exportState(state) { return JSON.stringify({ ...state, exportedA
 export function parseBackup(text) {
   const data = JSON.parse(text);
   if (data.version !== 1 || !Array.isArray(data.routes) || !Array.isArray(data.transactions)) throw new Error("Файл не похож на резервную копию Currency Route Analyzer.");
-  return { version: 1, settings: { ...emptyState().settings, ...data.settings }, routes: data.routes, transactions: data.transactions };
+  return migrateState(data);
 }

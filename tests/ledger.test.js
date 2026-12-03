@@ -69,3 +69,95 @@ test("manual reference rate reports exchange spread without double-counting purc
   assert.equal(result.totalSpentRub, 500);
   assert.equal(result.wallets.find(w => w.currency === "USD").basisRub, 500);
 });
+
+test("new top-up records both currencies, fact rate, and credits only the received currency", () => {
+  const input = { routes: [route], transactions: [tx("1", "topup", { fromCurrency: "RUB", fromAmount: 3000, toCurrency: "USD", received: 35.19, fee: 0 })] };
+  const result = calculateLedger(input);
+  assert.equal(result.transactionMetrics["1"].actualRate, 3000 / 35.19);
+  assert.equal(result.wallets.length, 1);
+  assert.equal(result.wallets[0].currency, "USD");
+  assert.equal(result.wallets[0].quantity, 35.19);
+  assert.equal(result.totalSpentRub, 0);
+  assert.equal(input.transactions[0].actualRate, undefined, "calculation stays pure");
+});
+
+test("USDT to USD top-up calculates a source-currency rate independent of RUB", () => {
+  const result = calculateLedger({ routes: [route], transactions: [tx("1", "topup", { fromCurrency: "USDT", fromAmount: 100, sourceCostRub: 9000, toCurrency: "USD", received: 99, fee: 0 })] });
+  assert.equal(result.transactionMetrics["1"].actualRate, 100 / 99);
+  assert.equal(result.wallets.find(w => w.currency === "USD").basisRub, 9000);
+});
+
+test("RUB to UZS top-up preserves a non-RUB credited balance", () => {
+  const result = calculateLedger({ routes: [route], transactions: [tx("1", "topup", { fromCurrency: "RUB", fromAmount: 5000, toCurrency: "UZS", received: 650000, fee: 0 })] });
+  assert.equal(result.transactionMetrics["1"].actualRate, 5000 / 650000);
+  assert.equal(result.wallets.find(w => w.currency === "UZS").quantity, 650000);
+});
+
+test("an exchange moves value from USD to GEL and is not recorded as a purchase", () => {
+  const result = calculateLedger({ routes: [route], transactions: [
+    tx("1", "topup", { fromCurrency: "RUB", fromAmount: 3000, toCurrency: "USD", received: 35.19, fee: 0 }),
+    tx("2", "exchange", { fromCurrency: "USD", amount: 10, toCurrency: "GEL", received: 25, fee: 0 })
+  ] });
+  assert.ok(Math.abs(result.wallets.find(w => w.currency === "USD").quantity - 25.19) < 1e-10);
+  assert.equal(result.wallets.find(w => w.currency === "GEL").quantity, 25);
+  assert.equal(result.totalSpentRub, 0);
+  assert.equal(result.purchases.length, 0);
+});
+
+test("purchase succeeds from an existing GEL balance", () => {
+  const result = calculateLedger({ routes: [route], transactions: [
+    tx("1", "topup", { fromCurrency: "RUB", fromAmount: 3000, toCurrency: "USD", received: 35.19, fee: 0 }),
+    tx("2", "exchange", { fromCurrency: "USD", amount: 10, toCurrency: "GEL", received: 25, fee: 0 }),
+    tx("3", "purchase", { currency: "GEL", amount: 20, feeRub: 0, cashbackRub: 0 })
+  ] });
+  assert.equal(result.wallets.find(w => w.currency === "GEL").quantity, 5);
+  assert.ok(Math.abs(result.wallets.find(w => w.currency === "USD").quantity - 25.19) < 1e-10);
+  assert.equal(result.purchases.length, 1);
+});
+
+test("purchase with only USD available is rejected until an explicit conversion is recorded", () => {
+  const state = { routes: [route], transactions: [tx("1", "topup", { fromCurrency: "RUB", fromAmount: 3000, toCurrency: "USD", received: 35.19, fee: 0 })] };
+  assert.throws(() => calculateLedger({ ...state, transactions: [...state.transactions, tx("2", "purchase", { currency: "GEL", amount: 50 })] }), /недостаточно GEL/);
+});
+
+test("a purchase can follow a recorded USD to GEL conversion in a multi-step balance", () => {
+  const result = calculateLedger({ routes: [route], transactions: [
+    tx("1", "topup", { fromCurrency: "RUB", fromAmount: 5000, toCurrency: "USD", received: 50, fee: 0 }),
+    tx("2", "exchange", { fromCurrency: "USD", amount: 20, toCurrency: "GEL", received: 50, fee: 0 }),
+    tx("3", "purchase", { currency: "GEL", amount: 35, feeRub: 0, cashbackRub: 0 }),
+    tx("4", "exchange", { fromCurrency: "USD", amount: 5, toCurrency: "GEL", received: 12, fee: 0 }),
+    tx("5", "purchase", { currency: "GEL", amount: 20, feeRub: 0, cashbackRub: 0 })
+  ] });
+  assert.equal(result.wallets.find(w => w.currency === "GEL").quantity, 7);
+});
+
+test("top-up fee affects balance cost while the displayed fact rate uses the two entered sums", () => {
+  const result = calculateLedger({ routes: [route], transactions: [tx("1", "topup", { fromCurrency: "RUB", fromAmount: 1000, toCurrency: "USD", received: 9, fee: 10 })] });
+  assert.equal(result.transactionMetrics["1"].actualRate, 1000 / 9);
+  assert.equal(result.fees.rubEquivalent, 10);
+  assert.equal(result.wallets.find(w => w.currency === "USD").basisRub, 1010);
+});
+
+test("legacy RUB-cost top-up is migrated without losing the original transaction", async () => {
+  const { migrateTransaction, parseBackup } = await import("../src/storage/store.js");
+  const old = tx("1", "topup", { currency: "USD", amount: 35.19, costRub: 3000 });
+  const migrated = migrateTransaction(old);
+  assert.equal(migrated.legacyTopup, true);
+  assert.equal(migrated.fromCurrency, "RUB");
+  assert.equal(migrated.fromAmount, 3000);
+  assert.equal(migrated.toCurrency, "USD");
+  assert.equal(migrated.received, 35.19);
+  assert.equal(old.costRub, 3000);
+  const result = calculateLedger({ routes: [route], transactions: [migrated] });
+  assert.equal(result.wallets[0].quantity, 35.19);
+  assert.equal(result.wallets[0].basisRub, 3000);
+  const backup = parseBackup(JSON.stringify({ version: 1, routes: [route], transactions: [old] }));
+  assert.equal(backup.transactions[0].legacyTopup, true);
+  assert.equal(backup.transactions[0].received, 35.19);
+});
+
+test("same-currency top-up reports a unit rate", () => {
+  const result = calculateLedger({ routes: [route], transactions: [tx("1", "topup", { fromCurrency: "RUB", fromAmount: 100, toCurrency: "RUB", received: 100, fee: 0 })] });
+  assert.equal(result.transactionMetrics["1"].actualRate, 1);
+  assert.equal(result.wallets.find(w => w.currency === "RUB").quantity, 100);
+});
