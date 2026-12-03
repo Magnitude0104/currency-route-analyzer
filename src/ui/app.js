@@ -1,5 +1,6 @@
 import { calculateLedger, createId } from "../core/ledger.js";
-import { emptyState, loadState, saveState, exportState, parseBackup } from "../storage/store.js";
+import { emptyState, loadState, saveState, exportState, parseBackup, migrateAccount } from "../storage/store.js";
+import { findConversionPath, buildConversionLegs } from "../core/conversion.js";
 
 let state = loadState();
 const $ = selector => document.querySelector(selector);
@@ -16,19 +17,21 @@ function toast(message) { const el = $("#toast"); el.textContent = message; el.c
 function persist(message) { saveState(state); render(); if (message) toast(message); }
 function addRoute(name) {
   if (!name?.trim()) return;
-  state.routes.push({ id: createId(), name: name.trim(), createdAt: Date.now() }); persist("Карта добавлена");
+  state.routes.push(migrateAccount({ id: createId(), name: name.trim(), createdAt: Date.now() })); persist("Карта добавлена");
 }
 
 function renderFormFields() {
   const type = $("#type-select").value;
   const routeId = $("#route-select").value || state.routes[0]?.id;
   const balances = calculateLedger(state).wallets.filter(wallet => wallet.routeId === routeId && wallet.quantity > 0);
-  const spendCodes = balances.length ? balances.map(wallet => wallet.currency) : CURRENCIES;
-  const defaultSpendCurrency = spendCodes[0] || "RUB";
+  const route = state.routes.find(item => item.id === routeId) || {};
+  const cashbackCurrency = route.cashback?.currency || "RUB";
+  const spendCodes = [...new Set([route.primaryCurrency, ...balances.map(wallet => wallet.currency), ...(route.supportedCurrencies || []), ...CURRENCIES].filter(Boolean))];
+  const defaultSpendCurrency = balances[0]?.currency || route.primaryCurrency || "RUB";
   const fields = {
     topup: `<div class="currency-block-title">Списано</div>${currencyField("fromCurrency", "Валюта списания", "RUB")}<label class="field">Сумма списания<input name="fromAmount" type="number" min="0.00000001" step="any" placeholder="3000" required></label><div class="currency-block-title">Зачислено</div>${currencyField("toCurrency", "Валюта зачисления", "USD")}<label class="field">Сумма зачисления<input name="received" type="number" min="0.00000001" step="any" placeholder="35,19" required></label><label class="field">Комиссия в валюте списания<input name="fee" type="number" min="0" step="any" value="0"></label><label class="field" data-source-cost-field hidden>Рублёвая оценка списания <span class="optional">для статистики внешнего источника</span><input name="sourceCostRub" type="number" min="0" step="any" placeholder="в рублях"></label><div class="field-wide rate-preview" data-rate-preview></div>`,
     exchange: `${currencyField("fromCurrency", "Отдаёте · валюта", "RUB")}<label class="field">Отдаёте · сумма<input name="amount" type="number" min="0.00000001" step="any" placeholder="10000" required></label>${currencyField("toCurrency", "Получаете · валюта", "USD")}<label class="field">Получаете · сумма<input name="received" type="number" min="0.00000001" step="any" placeholder="110" required></label><label class="field">Комиссия, в валюте списания<input name="fee" type="number" min="0" step="any" value="0"></label><label class="field">Справочный курс<input name="referenceRate" type="number" min="0" step="any" placeholder="необязательно"><span class="optional">единиц получаемой за 1 отдаваемую</span></label>`,
-    purchase: `<div class="currency-block-title">Стоимость покупки</div>${currencyField("currency", "Валюта покупки", "USD")}<label class="field">Сумма покупки<input name="amount" type="number" min="0.00000001" step="any" placeholder="50" required></label><div class="currency-block-title">Фактически списано с карты</div><label class="field">Валюта списания<select name="spendCurrency" required>${spendCodes.map(code => `<option value="${esc(code)}" ${code === defaultSpendCurrency ? "selected" : ""}>${esc(code)}</option>`).join("")}</select></label><label class="field">Сумма списания<input name="spendAmount" type="number" min="0.00000001" step="any" placeholder="20,15" required></label><label class="field">Отдельная комиссия в валюте списания<input name="feeSpend" type="number" min="0" step="any" value="0"></label><label class="field">Cashback, RUB<input name="cashbackRub" type="number" min="0" step="any" value="0"></label><div class="field-wide rate-preview" data-purchase-rate></div>`,
+    purchase: `<div class="currency-block-title">Стоимость покупки</div>${currencyField("currency", "Валюта покупки", "USD")}<label class="field">Сумма покупки<input name="amount" type="number" min="0.00000001" step="any" placeholder="50" required></label><div class="currency-block-title">Фактически списано с карты</div><label class="field">Валюта списания<select name="spendCurrency" required>${spendCodes.map(code => `<option value="${esc(code)}" ${code === defaultSpendCurrency ? "selected" : ""}>${esc(code)}</option>`).join("")}</select></label><label class="field">Сумма списания<input name="spendAmount" type="number" min="0.00000001" step="any" placeholder="20,15" required></label><label class="field">Отдельная комиссия в валюте списания<input name="feeSpend" type="number" min="0" step="any" value="0"></label><label class="field">Валюта источника средств<select name="fundingCurrency">${[...new Set([...(balances.map(w=>w.currency)), defaultSpendCurrency])].map(code=>`<option value="${esc(code)}" ${code===defaultSpendCurrency?"selected":""}>${esc(code)}</option>`).join("")}</select><span class="optional">для автоматической конвертации по правилам счёта</span></label><label class="field">Сумма до конвертации <span class="optional">необязательно</span><input name="fundingAmount" type="number" min="0" step="any" placeholder="рассчитать по сумме списания"></label><div class="field-wide" data-conversion-preview></div><div class="currency-block-title">Кэшбэк</div><label class="field">Статус<select name="cashbackStatus"><option value="auto" selected>По настройке счёта</option><option value="none">Нет</option><option value="expected">Ожидается</option><option value="received">Получен</option></select></label><label class="field">Валюта кэшбэка<select name="cashbackCurrency">${[...new Set([cashbackCurrency, ...CURRENCIES])].map(code=>`<option value="${esc(code)}" ${code===cashbackCurrency?"selected":""}>${esc(code)}</option>`).join("")}</select></label><label class="field">Фактическая сумма <span class="optional">пусто — по настройке счёта</span><input name="cashbackAmount" type="number" min="0" step="any" placeholder="автоматически"></label><div class="field-wide rate-preview" data-purchase-rate></div>`,
     reward: `<label class="field">Награда<select name="rewardKind"><option value="cashback">Денежный cashback</option><option value="points">Points</option></select></label>${currencyField("currency", "Валюта / тип", "RUB")}<label class="field">Количество<input name="amount" type="number" min="0.00000001" step="any" required></label>`
   };
   $("#dynamic-fields").innerHTML = fields[type];
@@ -47,7 +50,7 @@ function render() {
     const metric = result.routeMetrics[route.id], wallet = result.wallets.filter(item => item.routeId === route.id);
     const rates = Object.entries(metric.effectiveRates);
     const unknownCount = Object.values(metric.unknownCostPurchases).reduce((sum, count) => sum + count, 0);
-    return `<article class="route-card"><div class="route-avatar">${esc(route.name.slice(0,1).toUpperCase())}</div><div class="route-info"><b>${esc(route.name)}</b><small>${wallet.length ? wallet.map(item => `${money(item.quantity, item.currency)} <span class="wallet-cost">${item.unitCostRub == null ? "себестоимость неизвестна" : money(item.unitCostRub, `RUB/${item.currency}`)}</span>`).join(" · ") : "Нет валютных остатков"}</small></div><div class="route-rate"><small>СРЕДНИЙ КУРС · RUB / ВАЛЮТА ПОКУПКИ</small><b>${rates.length ? rates.map(([currency, rate]) => `${effectiveRate(rate, `RUB/${currency}`)}${metric.cashbackByCurrency[currency] ? ` · после cashback ${effectiveRate(metric.effectiveRatesAfterCashback[currency], `RUB/${currency}`)}` : ""}`).join(" · ") : unknownCount ? "Себестоимость неизвестна" : "—"}</b></div><button class="delete-route icon-btn" data-id="${esc(route.id)}" aria-label="Удалить карту" title="Удалить карту">×</button></article>`;
+    return `<article class="route-card"><div class="route-avatar">${esc(route.name.slice(0,1).toUpperCase())}</div><div class="route-info"><b>${esc(route.name)}</b><small>${wallet.length ? wallet.map(item => `${money(item.quantity, item.currency)} <span class="wallet-cost">${item.unitCostRub == null ? "себестоимость неизвестна" : money(item.unitCostRub, `RUB/${item.currency}`)}</span>`).join(" · ") : "Нет валютных остатков"}</small></div><div class="route-rate"><small>СРЕДНИЙ КУРС · RUB / ВАЛЮТА ПОКУПКИ</small><b>${rates.length ? rates.map(([currency, rate]) => `${effectiveRate(rate, `RUB/${currency}`)}${metric.cashbackByCurrency[currency] ? ` · после cashback ${effectiveRate(metric.effectiveRatesAfterCashback[currency], `RUB/${currency}`)}` : ""}`).join(" · ") : unknownCount ? "Себестоимость неизвестна" : "—"}</b></div><button class="settings-route icon-btn" data-id="${esc(route.id)}" aria-label="Настройки счёта" title="Настройки счёта">⚙</button><button class="delete-route icon-btn" data-id="${esc(route.id)}" aria-label="Удалить карту" title="Удалить карту">×</button></article>`;
   }).join("") : `<div class="empty-state"><span>▤</span><b>Добавьте первую карту</b><small>Каждая карта станет отдельным валютным маршрутом.</small></div>`;
   const txs = [...state.transactions].sort((a,b) => b.date.localeCompare(a.date) || b.createdAt-a.createdAt);
   $("#tx-count").textContent = txs.length;
@@ -56,7 +59,9 @@ function render() {
     const route = state.routes.find(item => item.id === tx.routeId), labels = { topup: "Пополнение", exchange: "Обмен", purchase: "Покупка", reward: tx.rewardKind === "points" ? "Points" : "Cashback" };
     const purchase = purchaseById.get(tx.id);
     const detail = tx.type === "exchange" ? `${tx.amount} ${tx.fromCurrency} → ${tx.received} ${tx.toCurrency}` : tx.type === "topup" ? `${tx.fromAmount} ${tx.fromCurrency} → ${tx.received} ${tx.toCurrency}${tx.actualRate ? ` · курс ${money(tx.actualRate, `${tx.fromCurrency}/${tx.toCurrency}`)}` : ""}` : tx.type === "purchase" ? `${money(tx.amount, tx.currency)} · списано ${money(purchase?.totalDebit ?? tx.spendAmount ?? tx.amount, tx.spendCurrency || tx.currency)}${tx.feeSpend ? ` (комиссия ${money(tx.feeSpend, tx.spendCurrency || tx.currency)})` : ""}${purchase?.costBeforeCashbackRub != null ? ` · эквивалент ${baseMoney(purchase.costBeforeCashbackRub)} · курс ${effectiveRate(purchase.effectiveRateBeforeCashback, `RUB/${purchase.currency}`)}${purchase.cashbackRub ? ` · cashback ${baseMoney(purchase.cashbackRub)} · после cashback ${effectiveRate(purchase.effectiveRateAfterCashback, `RUB/${purchase.currency}`)}` : ""}` : purchase ? " · себестоимость в RUB неизвестна" : ""}` : `${tx.amount} ${tx.currency}`;
-    return `<article class="history-item"><span class="tx-icon tx-${tx.type}">${({topup:"＋",exchange:"⇄",purchase:"↘",reward:"✳"})[tx.type]}</span><div class="tx-info"><b>${labels[tx.type]}</b><small>${esc(route?.name || "Карта удалена")} · ${esc(detail)}${tx.note ? ` · ${esc(tx.note)}` : ""}</small></div><time>${esc(tx.date)}</time><button class="delete-tx icon-btn" data-id="${esc(tx.id)}" aria-label="Удалить операцию">×</button></article>`;
+    const legs = purchase?.legs || [];
+    const stages = legs.length > 1 ? `<details class="purchase-stages"><summary>Этапы операции · ${legs.length}</summary>${legs.map(leg => leg.type === "exchange" ? `<span>Обмен: ${money(leg.fromAmount,leg.fromCurrency)} → ${money(leg.received,leg.toCurrency)}${leg.fee ? ` · комиссия ${money(leg.fee,leg.fromCurrency)}` : ""}</span>` : leg.type === "cashback" ? `<span>Кэшбэк ${leg.status === "expected" ? "ожидается" : "получен"}: ${money(leg.amount,leg.currency)}</span>` : `<span>Покупка: ${money(leg.amount,leg.currency)} · списание ${money(leg.spendAmount,leg.spendCurrency)}</span>`).join("")}</details>` : "";
+    return `<article class="history-item"><span class="tx-icon tx-${tx.type}">${({topup:"＋",exchange:"⇄",purchase:"↘",reward:"✳"})[tx.type]}</span><div class="tx-info"><b>${labels[tx.type]}</b><small>${esc(route?.name || "Карта удалена")} · ${esc(detail)}${tx.note ? ` · ${esc(tx.note)}` : ""}</small>${stages}</div><time>${esc(tx.date)}</time><button class="delete-tx icon-btn" data-id="${esc(tx.id)}" aria-label="Удалить операцию">×</button></article>`;
   }).join("") : `<div class="empty-state"><span>↻</span><b>Операций пока нет</b><small>Добавьте пополнение, затем обмен и покупку.</small></div>`;
   const metrics = state.routes.map(route => ({ route, ...result.routeMetrics[route.id] })).filter(item => item.spentRub > 0);
   const max = Math.max(1, ...metrics.map(item => item.spentRub));
@@ -90,23 +95,27 @@ function updateFormPreviews() {
     const container = $("[data-purchase-rate]"), amount = Number(values.amount), spend = Number(values.spendAmount), fee = Number(values.feeSpend || 0);
     const rate = amount > 0 && spend > 0 ? amount / spend : null;
     const purchaseCurrency = values.currency === "OTHER" ? values.currencyOther : values.currency;
-    const cashback = Number(values.cashbackRub || 0);
     const wallet = calculateLedger(state).wallets.find(item => item.routeId === form.routeId.value && item.currency === values.spendCurrency);
     const unitCost = wallet?.unitCostRub;
     const baseCost = unitCost == null ? null : (spend + fee) * unitCost;
-    const afterCashback = baseCost == null ? null : Math.max(0, baseCost - cashback);
     const effectiveBefore = baseCost != null && amount > 0 ? baseCost / amount : null;
-    const effectiveAfter = afterCashback != null && amount > 0 ? afterCashback / amount : null;
-    container.textContent = !rate ? "Введите стоимость покупки и фактическую сумму списания." : `Банковский курс: ${money(rate, `${purchaseCurrency}/${values.spendCurrency}`)}${baseCost == null ? ` · Себестоимость ${values.spendCurrency} неизвестна — добавьте оценённое пополнение` : ` · Стоимость списания: ${baseMoney(baseCost)} · Эффективный курс до cashback: ${effectiveRate(effectiveBefore, `RUB/${purchaseCurrency}`)}${cashback ? ` · после cashback: ${effectiveRate(effectiveAfter, `RUB/${purchaseCurrency}`)}` : ""}`}`;
+    container.textContent = !rate ? "Введите стоимость покупки и фактическую сумму списания." : `Фактический курс: ${money(rate, `${purchaseCurrency}/${values.spendCurrency}`)}${baseCost == null ? ` · Себестоимость ${values.spendCurrency} неизвестна — добавьте оценённое пополнение` : ` · Эквивалент: ${baseMoney(baseCost)} · Эффективный курс: ${effectiveRate(effectiveBefore, `RUB/${purchaseCurrency}`)}`}`;
+    const conversion = $(`[data-conversion-preview]`), route = state.routes.find(item => item.id === form.routeId.value);
+    if (conversion && values.fundingCurrency && values.fundingCurrency !== values.spendCurrency) {
+      const path = findConversionPath(route, values.fundingCurrency, values.spendCurrency);
+      if (!path) conversion.textContent = `Нет правила ${values.fundingCurrency} → ${values.spendCurrency}; настройте его для счёта.`;
+      else try { const legs = buildConversionLegs({ path, sourceAmount: Number(values.fundingAmount || 0), targetAmount: spend }); conversion.innerHTML = legs.map(leg => `<span>${money(leg.fromAmount, leg.fromCurrency)} → ${money(leg.received, leg.toCurrency)} · ${leg.pricing === "actual" ? "фактический ввод" : "расчёт по правилу"}</span>`).join("<br>"); }
+      catch (error) { conversion.textContent = error.message; }
+    } else if (conversion) conversion.textContent = "";
   }
 }
 function refreshPurchaseSpendCurrencies() {
   const select = $("#dynamic-fields [name=spendCurrency]");
   if (!select) return;
-  const previous = select.value, balances = calculateLedger(state).wallets.filter(wallet => wallet.routeId === $("#route-select").value && wallet.quantity > 0).map(wallet => wallet.currency);
-  const codes = balances.length ? balances : CURRENCIES;
+  const previous = select.value, route = state.routes.find(item => item.id === $("#route-select").value) || {}, balances = calculateLedger(state).wallets.filter(wallet => wallet.routeId === $("#route-select").value && wallet.quantity > 0).map(wallet => wallet.currency);
+  const codes = [...new Set([route.primaryCurrency, ...balances, ...(route.supportedCurrencies || []), ...CURRENCIES].filter(Boolean))];
   select.innerHTML = codes.map(code => `<option value="${esc(code)}">${esc(code)}</option>`).join("");
-  select.value = codes.includes(previous) ? previous : codes[0];
+  select.value = codes.includes(previous) ? previous : balances[0] || route.primaryCurrency || codes[0];
   updateFormPreviews();
 }
 function resolveCurrencies(data) {
@@ -121,13 +130,62 @@ $("#tx-form").addEventListener("submit", event => {
   if (type === "topup") tx.actualRate = tx.fromCurrency === tx.toCurrency ? 1 : tx.fromAmount / tx.received;
   if (type === "purchase") tx.actualRate = tx.amount / tx.spendAmount;
   try {
+    if (type === "purchase") {
+      const account = state.routes.find(item => item.id === tx.routeId), fundingCurrency = String(tx.fundingCurrency || tx.spendCurrency).toUpperCase();
+      if (fundingCurrency !== tx.spendCurrency) {
+        const path = findConversionPath(account, fundingCurrency, tx.spendCurrency);
+        if (!path) throw new Error("Нет правила конвертации. Добавьте правило в настройках счёта.");
+        tx.legs = buildConversionLegs({ path, sourceAmount: tx.fundingAmount, targetAmount: tx.spendAmount });
+      } else tx.legs = [];
+      const cfg = account.cashback || {}, status = tx.cashbackStatus === "auto" || !tx.cashbackStatus ? (cfg.enabled ? "expected" : "none") : tx.cashbackStatus, basis = cfg.basis || "spendAmount";
+      const cashbackBase = basis === "purchaseAmount" ? tx.amount : basis === "totalDebit" ? tx.spendAmount + tx.feeSpend : tx.spendAmount;
+      const cashbackAmount = tx.cashbackAmount === "" || tx.cashbackAmount == null ? Math.round(cashbackBase * Number(cfg.rate || 0) / 100 * 10 ** Number(cfg.rounding ?? 2)) / 10 ** Number(cfg.rounding ?? 2) : Number(tx.cashbackAmount);
+      tx.cashback = { status, currency: tx.cashbackCurrency || cfg.currency || "RUB", rate: Number(cfg.rate || 0), basis, ...(tx.cashbackAmount !== "" && tx.cashbackAmount != null ? { amount: cashbackAmount } : {}) };
+      tx.legs.push({ type: "purchase", currency: tx.currency, amount: tx.amount, spendCurrency: tx.spendCurrency, spendAmount: tx.spendAmount, feeSpend: tx.feeSpend });
+      if (status !== "none" && cashbackAmount > 0) tx.legs.push({ type: "cashback", currency: tx.cashback.currency, amount: cashbackAmount, status });
+      delete tx.cashbackStatus; delete tx.cashbackAmount; delete tx.cashbackCurrency; delete tx.fundingCurrency; delete tx.fundingAmount;
+    }
     calculateLedger({ ...state, transactions: [...state.transactions, tx] }); state.transactions.push(tx); persist("Операция записана"); event.currentTarget.reset(); event.currentTarget.date.value = today(); renderFormFields();
   } catch (error) {
     toast(error.message);
   }
 });
 $("#add-route").addEventListener("click", () => { const name = prompt("Название карты или маршрута:"); if (name !== null) addRoute(name); });
-$("#routes").addEventListener("click", event => { const button = event.target.closest(".delete-route"); if (!button) return; const route = state.routes.find(item => item.id === button.dataset.id); if (!route) return; if (state.transactions.some(tx => tx.routeId === route.id) && !confirm("У карты есть операции. Удалить карту и связанные операции?")) return; state.routes = state.routes.filter(item => item.id !== route.id); state.transactions = state.transactions.filter(tx => tx.routeId !== route.id); persist("Карта удалена"); });
+function accountCurrencyOptions(selected) { return [...new Set([selected, ...CURRENCIES].filter(Boolean))].map(code => `<option value="${esc(code)}" ${code === selected ? "selected" : ""}>${esc(code)}</option>`).join(""); }
+let accountDraft;
+function renderRuleRows(account) {
+  const currencies = [...new Set([...(account.supportedCurrencies || []), account.baseCurrency, account.primaryCurrency, ...CURRENCIES])];
+  const options = selected => currencies.map(code => `<option value="${esc(code)}" ${code === selected ? "selected" : ""}>${esc(code)}</option>`).join("");
+  const rules = account.conversionRules || [];
+  $("#conversion-rules").innerHTML = rules.length ? rules.map(rule => `<div class="conversion-rule-row"><select name="ruleFrom">${options(rule.fromCurrency)}</select><select name="ruleTo">${options(rule.toCurrency)}</select><select name="ruleType"><option value="percentage" ${rule.type === "percentage" ? "selected" : ""}>Потери %</option><option value="rate" ${rule.type === "rate" ? "selected" : ""}>Курс</option></select><input name="ruleValue" type="number" min="0" step="any" value="${esc(rule.type === "percentage" ? rule.lossPct ?? "" : rule.rate ?? "")}" placeholder="${rule.type === "percentage" ? "потери %" : "курс (можно пусто)"}"><label><input class="rule-enabled" name="ruleEnabled" type="checkbox" ${rule.enabled !== false ? "checked" : ""}> вкл.</label><button type="button" class="remove-rule icon-btn" aria-label="Удалить правило">×</button></div>`).join("") : `<div class="settings-empty">Пока нет правил. Они нужны для расчётного маршрута конвертации.</div>`;
+}
+function openAccountSettings(id) {
+  const source = state.routes.find(item => item.id === id); if (!source) return;
+  const account = accountDraft = structuredClone(source);
+  const form = $("#account-form"); form.dataset.accountId = id; $("#account-title").textContent = account.name;
+  form.elements.namedItem("name").value = account.name; form.accountType.value = account.accountType || "card";
+  form.baseCurrency.innerHTML = accountCurrencyOptions(account.baseCurrency || "RUB"); form.primaryCurrency.innerHTML = accountCurrencyOptions(account.primaryCurrency || "RUB");
+  form.supportedCurrencies.value = (account.supportedCurrencies || []).join(", ");
+  form.cashbackEnabled.checked = Boolean(account.cashback?.enabled); form.cashbackRate.value = account.cashback?.rate || 0;
+  form.cashbackBasis.value = account.cashback?.basis || "spendAmount"; form.cashbackRounding.value = account.cashback?.rounding ?? 2;
+  form.cashbackCurrency.innerHTML = accountCurrencyOptions(account.cashback?.currency || "RUB");
+  renderRuleRows(account); $("#account-dialog").showModal();
+}
+$("#add-conversion-rule").addEventListener("click", () => { if (!accountDraft) return; accountDraft.conversionRules = [...(accountDraft.conversionRules || []), { id: createId(), fromCurrency: accountDraft.primaryCurrency || "RUB", toCurrency: "USD", type: "percentage", lossPct: 0, enabled: true }]; renderRuleRows(accountDraft); });
+$("#conversion-rules").addEventListener("click", event => { if (!event.target.closest(".remove-rule") || !accountDraft) return; const index = [...$("#conversion-rules").children].indexOf(event.target.closest(".conversion-rule-row")); if (index < 0) return; accountDraft.conversionRules.splice(index, 1); renderRuleRows(accountDraft); });
+$("#account-close").addEventListener("click", () => $("#account-dialog").close()); $("#account-cancel").addEventListener("click", () => $("#account-dialog").close());
+$("#account-form").addEventListener("submit", event => { event.preventDefault(); const form = event.currentTarget, account = accountDraft; if (!account || account.id !== form.dataset.accountId) return;
+  try {
+    account.name = form.elements.namedItem("name").value.trim(); account.accountType = form.accountType.value; account.baseCurrency = form.baseCurrency.value; account.primaryCurrency = form.primaryCurrency.value;
+    account.supportedCurrencies = [...new Set(form.supportedCurrencies.value.split(/[\s,;]+/).map(x => x.trim().toUpperCase()).filter(Boolean))];
+    account.conversionRules = [...$("#conversion-rules").querySelectorAll(".conversion-rule-row")].map(row => { const type = row.querySelector("[name=ruleType]").value, value = row.querySelector("[name=ruleValue]").value; const rule = { id: createId(), fromCurrency: row.querySelector("[name=ruleFrom]").value, toCurrency: row.querySelector("[name=ruleTo]").value, type, enabled: row.querySelector("[name=ruleEnabled]").checked }; if (rule.fromCurrency === rule.toCurrency) throw new Error("В правиле конвертации выберите разные валюты"); if (type === "percentage") { rule.lossPct = Number(value); if (!value || rule.lossPct < 0 || rule.lossPct >= 100) throw new Error("Потери должны быть от 0 до 100%"); } else { rule.rate = value ? Number(value) : null; if (rule.rate != null && !(rule.rate > 0)) throw new Error("Курс должен быть больше нуля"); } return rule; });
+    account.cashback = { enabled: form.cashbackEnabled.checked, rate: Number(form.cashbackRate.value || 0), basis: form.cashbackBasis.value, currency: form.cashbackCurrency.value, rounding: Number(form.cashbackRounding.value || 0) };
+    if (account.cashback.rate < 0 || account.cashback.rate > 100) throw new Error("Процент cashback должен быть от 0 до 100");
+    Object.assign(state.routes.find(item => item.id === form.dataset.accountId), account);
+    accountDraft = null; $("#account-dialog").close(); persist("Настройки счёта сохранены");
+  } catch (error) { toast(error.message); }
+});
+$("#routes").addEventListener("click", event => { const settings = event.target.closest(".settings-route"); if (settings) { openAccountSettings(settings.dataset.id); return; } const button = event.target.closest(".delete-route"); if (!button) return; const route = state.routes.find(item => item.id === button.dataset.id); if (!route) return; if (state.transactions.some(tx => tx.routeId === route.id) && !confirm("У карты есть операции. Удалить карту и связанные операции?")) return; state.routes = state.routes.filter(item => item.id !== route.id); state.transactions = state.transactions.filter(tx => tx.routeId !== route.id); persist("Карта удалена"); });
 $("#history").addEventListener("click", event => { const button = event.target.closest(".delete-tx"); if (!button) return; const transactions = state.transactions.filter(tx => tx.id !== button.dataset.id); try { calculateLedger({ ...state, transactions }); state.transactions = transactions; persist("Операция удалена"); } catch (error) { toast(`Нельзя удалить: ${error.message}`); } });
 $("#export-btn").addEventListener("click", () => { const blob = new Blob([exportState(state)], { type: "application/json" }), url = URL.createObjectURL(blob), link = document.createElement("a"); link.href = url; link.download = `currency-route-backup-${today()}.json`; link.click(); URL.revokeObjectURL(url); toast("Резервная копия скачана"); });
 $("#import-btn").addEventListener("click", () => $("#import-file").click());

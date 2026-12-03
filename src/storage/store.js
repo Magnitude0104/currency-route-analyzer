@@ -1,5 +1,16 @@
 const STORAGE_KEY = "currency-route-analyzer";
-export const emptyState = () => ({ version: 1, settings: { theme: "light" }, routes: [], transactions: [] });
+export const emptyState = () => ({ version: 1, settings: { theme: "light", baseCurrency: "RUB" }, routes: [], transactions: [] });
+export function migrateAccount(route) {
+  return {
+    ...route,
+    accountType: route.accountType || "card",
+    baseCurrency: route.baseCurrency || "RUB",
+    primaryCurrency: route.primaryCurrency || route.baseCurrency || "RUB",
+    supportedCurrencies: Array.isArray(route.supportedCurrencies) ? route.supportedCurrencies : [],
+    conversionRules: Array.isArray(route.conversionRules) ? route.conversionRules : [],
+    cashback: route.cashback && typeof route.cashback === "object" ? route.cashback : { enabled: false, rate: 0, basis: "spendAmount", currency: "USD", rounding: 2 }
+  };
+}
 export function migrateTransaction(tx) {
   if (tx.type === "purchase" && !tx.spendCurrency) return {
     ...tx,
@@ -22,7 +33,7 @@ export function migrateTransaction(tx) {
   };
 }
 function migrateState(data) {
-  return { version: 1, settings: { ...emptyState().settings, ...data.settings }, routes: data.routes, transactions: data.transactions.map(migrateTransaction) };
+  return { version: 1, settings: { ...emptyState().settings, ...data.settings }, routes: data.routes.map(migrateAccount), transactions: data.transactions.map(migrateTransaction) };
 }
 export function loadState() {
   try { const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY)); if (parsed?.version === 1 && Array.isArray(parsed.routes) && Array.isArray(parsed.transactions)) return migrateState(parsed); }

@@ -39,6 +39,29 @@
     <footer><span>Currency Route Analyzer</span><span>Локально · Приватно · Офлайн</span></footer>
   </div>
   <div id="toast" class="toast" role="status"></div>
+  <dialog id="account-dialog" class="settings-dialog">
+    <form id="account-form" class="settings-form">
+      <div class="section-heading"><div><div class="eyebrow">НАСТРОЙКИ СЧЁТА</div><h2 id="account-title">Платёжный счёт</h2></div><button id="account-close" class="icon-btn" type="button" aria-label="Закрыть">×</button></div>
+      <div class="form-grid">
+        <label class="field">Название<input name="name" required maxlength="60"></label>
+        <label class="field">Тип счёта<select name="accountType"><option value="card">Банковская карта</option><option value="bank">Банковский счёт</option><option value="crypto">Криптокошелёк</option><option value="wallet">Платёжный кошелёк</option><option value="other">Другой</option></select></label>
+        <label class="field">Базовая валюта<select name="baseCurrency"></select></label>
+        <label class="field">Основная валюта баланса<select name="primaryCurrency"></select></label>
+        <label class="field field-wide">Поддерживаемые валюты <span class="optional">коды через запятую, например USD, GEL</span><input name="supportedCurrencies" placeholder="RUB, USD, EUR"></label>
+      </div>
+      <div class="settings-subhead"><b>Правила конвертации</b><button id="add-conversion-rule" type="button" class="button button-quiet">＋ Добавить</button></div>
+      <div id="conversion-rules" class="conversion-rules"></div>
+      <div class="settings-subhead"><b>Кэшбэк</b></div>
+      <div class="form-grid cashback-settings">
+        <label class="check-field"><input name="cashbackEnabled" type="checkbox"> Включён</label>
+        <label class="field">Процент<input name="cashbackRate" type="number" min="0" max="100" step="any" value="0"></label>
+        <label class="field">База расчёта<select name="cashbackBasis"><option value="spendAmount">Сумма покупки в валюте списания</option><option value="purchaseAmount">Сумма в валюте магазина</option><option value="totalDebit">Списание с учётом комиссии</option></select></label>
+        <label class="field">Валюта начисления<select name="cashbackCurrency"></select></label>
+        <label class="field">Округлять до знаков<input name="cashbackRounding" type="number" min="0" max="8" step="1" value="2"></label>
+      </div>
+      <div class="conversion-actions"><button id="account-cancel" class="button button-quiet" type="button">Отмена</button><button class="button button-primary" type="submit">Сохранить настройки</button></div>
+    </form>
+  </dialog>
   <script type="module" src="src/ui/app.js"></script>
 </body>
 </html>
