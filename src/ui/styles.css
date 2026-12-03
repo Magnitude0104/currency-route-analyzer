@@ -21,4 +21,5 @@ button,input,select { font:inherit; } button { cursor:pointer; }
 @media (max-width:370px) { .intro-orbit{display:none}.summary-grid{grid-template-columns:1fr}.stat-dark{grid-column:auto}.route-rate{min-width:80px}.route-rate b{font-size:9px}.header-actions .button{padding:7px}.field-wide{grid-column:1/-1} }
 .currency-block-title { grid-column:1/-1;color:var(--accent);font-size:9px;font-weight:800;letter-spacing:1px;text-transform:uppercase;margin-top:2px;margin-bottom:-5px; }
 .rate-preview { color:var(--accent);font-size:11px;font-weight:700;min-height:17px; }
+.currency-totals {display:flex;flex-wrap:wrap;gap:8px;margin-bottom:3px;}.currency-chip {display:inline-flex;align-items:center;background:var(--soft-blue);color:var(--accent);padding:7px 10px;border-radius:9px;font-size:10px;font-weight:650;}
 *[hidden] { display:none !important; }

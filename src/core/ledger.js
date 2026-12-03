@@ -6,7 +6,8 @@ const ensureWallet = (wallets, routeId, currency) => { const id = key(routeId, c
 export function calculateLedger(data) {
   const wallets = {}, purchases = [], transactionMetrics = {}, routeMetrics = {}, fees = { count: 0, rubEquivalent: 0 }, spread = { rubEquivalent: 0, percentWeighted: 0, referenceValue: 0 }, rewards = { cashbackRub: 0, points: 0 };
   const routes = new Map((data.routes || []).map(route => [route.id, route]));
-  for (const route of data.routes || []) routeMetrics[route.id] = { spentRub: 0, spentByPairRub: {}, purchaseAmountsByPair: {}, debitAmountsByPair: {}, effectiveRates: {} };
+  let cashbackOnKnownCostsRub = 0;
+  for (const route of data.routes || []) routeMetrics[route.id] = { spentRub: 0, netSpentRub: 0, cashbackRub: 0, spentByCurrencyRub: {}, netSpentByCurrencyRub: {}, cashbackByCurrency: {}, purchaseAmounts: {}, unknownCostPurchases: {}, effectiveRates: {}, effectiveRatesAfterCashback: {}, cardRates: {}, debitAmountsByPair: {} };
   const transactions = [...(data.transactions || [])].sort((a,b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
   for (const tx of transactions) {
     const route = routes.get(tx.routeId); if (!route) throw new Error(`Не найдена карта для операции ${tx.id}`);
@@ -15,8 +16,9 @@ export function calculateLedger(data) {
     const withdraw = (code, amount, description) => {
       const wallet = ensureWallet(wallets, route.id, currency(code));
       if (amount > wallet.quantity + EPSILON) throw new Error(`${route.name}: недостаточно ${wallet.currency} для операции «${description}» (нужно ${amount}, остаток ${wallet.quantity})`);
-      const basis = wallet.quantity <= EPSILON ? 0 : wallet.basisRub * Math.min(amount, wallet.quantity) / wallet.quantity;
-      wallet.quantity = Math.max(0, wallet.quantity - amount); wallet.basisRub = Math.max(0, wallet.basisRub - basis);
+      const basis = wallet.basisRub == null ? null : wallet.quantity <= EPSILON ? 0 : wallet.basisRub * Math.min(amount, wallet.quantity) / wallet.quantity;
+      wallet.quantity = Math.max(0, wallet.quantity - amount);
+      if (basis != null) wallet.basisRub = Math.max(0, wallet.basisRub - basis);
       return basis;
     };
     if (tx.type === "topup") {
@@ -26,7 +28,7 @@ export function calculateLedger(data) {
       let basis, feeBasis = 0;
       if (!tx.legacyTopup && from !== to && sourceWallet && sourceWallet.quantity + EPSILON >= fromAmount + fee) {
         const totalBasis = withdraw(from, fromAmount + fee, "пополнение");
-        feeBasis = fee && fromAmount + fee ? totalBasis * fee / (fromAmount + fee) : 0;
+        feeBasis = totalBasis == null ? null : fee && fromAmount + fee ? totalBasis * fee / (fromAmount + fee) : 0;
         basis = totalBasis;
       } else {
         const sourceCost = from === "RUB" ? fromAmount : num(tx.sourceCostRub || 0, "Рублёвая оценка списания");
@@ -34,17 +36,17 @@ export function calculateLedger(data) {
         feeBasis = from === "RUB" ? fee : (fromAmount ? sourceCost * fee / fromAmount : 0);
         basis = sourceCost + feeBasis;
       }
-      const wallet = ensureWallet(wallets, route.id, to); wallet.quantity += received; wallet.basisRub += basis;
-      if (fee > 0) { fees.count++; fees.rubEquivalent += feeBasis; }
+      const wallet = ensureWallet(wallets, route.id, to); wallet.quantity += received; wallet.basisRub = wallet.basisRub == null ? null : wallet.basisRub + basis;
+      if (fee > 0) { fees.count++; if (feeBasis != null) fees.rubEquivalent += feeBasis; }
       transactionMetrics[tx.id] = { actualRate: from === to ? 1 : fromAmount / received, fromCurrency: from, fromAmount, toCurrency: to, received };
     } else if (tx.type === "exchange") {
       const from = currency(tx.fromCurrency), to = currency(tx.toCurrency), amount = num(tx.amount, "Сумма обмена"), received = num(tx.received, "Получено"), fee = num(tx.fee || 0, "Комиссия");
       if (!from || !to || from === to || received <= 0) throw new Error("Укажите разные валюты и сумму зачисления больше нуля");
       const basis = withdraw(from, amount + fee, "обмен");
-      const output = ensureWallet(wallets, route.id, to); output.quantity += received; output.basisRub += basis;
-      if (fee > 0) { fees.count++; fees.rubEquivalent += basis * fee / (amount + fee); }
+      const output = ensureWallet(wallets, route.id, to); output.quantity += received; output.basisRub = output.basisRub == null || basis == null ? null : output.basisRub + basis;
+      if (fee > 0) { fees.count++; if (basis != null) fees.rubEquivalent += basis * fee / (amount + fee); }
       const referenceRate = num(tx.referenceRate || 0, "Справочный курс");
-      if (referenceRate > 0) {
+      if (referenceRate > 0 && basis != null) {
         const referenceReceived = amount * referenceRate;
         const shortfall = Math.max(0, referenceReceived - received);
         const spreadRub = referenceReceived ? shortfall / referenceReceived * (basis * amount / (amount + fee)) : 0;
@@ -56,29 +58,63 @@ export function calculateLedger(data) {
       if (!c || !spendCurrency || amount <= 0 || spendAmount <= 0) throw new Error("Укажите валюты и суммы покупки и списания больше нуля");
       const basis = withdraw(spendCurrency, spendAmount + feeSpend, "покупка");
       const feeRub = num(tx.feeRub || 0, "Комиссия в рублях"), cashbackRub = num(tx.cashbackRub || 0, "Cashback в рублях");
-      const feeBasisRub = feeSpend && spendAmount + feeSpend ? basis * feeSpend / (spendAmount + feeSpend) : 0;
-      const effectiveCost = Math.max(0, basis + feeRub - cashbackRub);
+      const feeBasisRub = basis == null ? null : feeSpend && spendAmount + feeSpend ? basis * feeSpend / (spendAmount + feeSpend) : 0;
+      const costBeforeCashbackRub = basis == null ? null : basis + feeRub;
+      const costAfterCashbackRub = costBeforeCashbackRub == null ? null : Math.max(0, costBeforeCashbackRub - cashbackRub);
       const actualRate = amount / spendAmount;
       const pair = `${c}/${spendCurrency}`;
-      const item = { ...tx, currency: c, amount, spendCurrency, spendAmount, feeSpend, totalDebit: spendAmount + feeSpend, basisRub: basis, feeBasisRub, feeRub, cashbackRub, effectiveCost, actualRate, effectiveRate: actualRate };
-      purchases.push(item); metric.spentRub += effectiveCost;
-      metric.spentByPairRub[pair] = (metric.spentByPairRub[pair] || 0) + effectiveCost;
-      metric.purchaseAmountsByPair[pair] = (metric.purchaseAmountsByPair[pair] || 0) + amount;
+      const effectiveRateBeforeCashback = costBeforeCashbackRub == null ? null : costBeforeCashbackRub / amount;
+      const effectiveRateAfterCashback = costAfterCashbackRub == null ? null : costAfterCashbackRub / amount;
+      const item = { ...tx, currency: c, amount, spendCurrency, spendAmount, feeSpend, totalDebit: spendAmount + feeSpend, basisRub: basis, feeBasisRub, feeRub, cashbackRub, costBeforeCashbackRub, costAfterCashbackRub, effectiveCost: costAfterCashbackRub, actualRate, effectiveRate: effectiveRateBeforeCashback, effectiveRateBeforeCashback, effectiveRateAfterCashback };
+      metric.purchaseAmounts[c] = (metric.purchaseAmounts[c] || 0) + amount;
+      purchases.push(item);
+      if (costBeforeCashbackRub == null) metric.unknownCostPurchases[c] = (metric.unknownCostPurchases[c] || 0) + 1;
+      else {
+        metric.spentRub += costBeforeCashbackRub; metric.netSpentRub += costAfterCashbackRub; metric.cashbackRub += cashbackRub;
+        cashbackOnKnownCostsRub += cashbackRub;
+        metric.spentByCurrencyRub[c] = (metric.spentByCurrencyRub[c] || 0) + costBeforeCashbackRub;
+        metric.netSpentByCurrencyRub[c] = (metric.netSpentByCurrencyRub[c] || 0) + costAfterCashbackRub;
+        metric.cashbackByCurrency[c] = (metric.cashbackByCurrency[c] || 0) + cashbackRub;
+      }
       metric.debitAmountsByPair[pair] = (metric.debitAmountsByPair[pair] || 0) + spendAmount;
-      if (feeSpend > 0) { fees.count++; fees.rubEquivalent += feeBasisRub; }
+      metric.cardRates[pair] = (metric.cardRates[pair] || { purchaseAmount: 0, debitAmount: 0 });
+      metric.cardRates[pair].purchaseAmount += amount; metric.cardRates[pair].debitAmount += spendAmount;
+      if (feeSpend > 0) { fees.count++; if (feeBasisRub != null) fees.rubEquivalent += feeBasisRub; }
       if (feeRub > 0) { fees.count++; fees.rubEquivalent += feeRub; }
       rewards.cashbackRub += cashbackRub;
-      transactionMetrics[tx.id] = { actualRate, currency: c, amount, spendCurrency, spendAmount, feeSpend, totalDebit: spendAmount + feeSpend };
+      transactionMetrics[tx.id] = { actualRate, currency: c, amount, spendCurrency, spendAmount, feeSpend, totalDebit: spendAmount + feeSpend, costBeforeCashbackRub, costAfterCashbackRub, effectiveRateBeforeCashback, effectiveRateAfterCashback, costKnown: costBeforeCashbackRub != null };
     } else if (tx.type === "reward") {
       const c = currency(tx.currency), amount = num(tx.amount, "Сумма награды"), kind = tx.rewardKind || "cashback";
       const wallet = ensureWallet(wallets, route.id, c); wallet.quantity += amount;
+      wallet.basisRub = c === "RUB" && wallet.basisRub != null ? wallet.basisRub + amount : null;
       if (kind === "points") rewards.points += amount;
-      else rewards.cashbackRub += c === "RUB" ? amount : 0;
+      else { rewards.cashbackRub += c === "RUB" ? amount : 0; if (c === "RUB") cashbackOnKnownCostsRub += amount; }
     } else throw new Error(`Неизвестный тип операции: ${tx.type}`);
   }
-  for (const metric of Object.values(routeMetrics)) for (const pair of Object.keys(metric.purchaseAmountsByPair)) metric.effectiveRates[pair] = metric.purchaseAmountsByPair[pair] / metric.debitAmountsByPair[pair];
+  const currencyAnalytics = {};
+  for (const metric of Object.values(routeMetrics)) {
+    for (const c of Object.keys(metric.purchaseAmounts)) {
+      if (!metric.unknownCostPurchases[c]) {
+        metric.effectiveRates[c] = metric.spentByCurrencyRub[c] / metric.purchaseAmounts[c];
+        metric.effectiveRatesAfterCashback[c] = metric.netSpentByCurrencyRub[c] / metric.purchaseAmounts[c];
+      }
+      currencyAnalytics[c] ||= { purchaseAmount: 0, spentRub: 0, netSpentRub: 0, cashbackRub: 0, unknownCostPurchases: 0 };
+      currencyAnalytics[c].purchaseAmount += metric.purchaseAmounts[c];
+      currencyAnalytics[c].spentRub += metric.spentByCurrencyRub[c] || 0;
+      currencyAnalytics[c].netSpentRub += metric.netSpentByCurrencyRub[c] || 0;
+      currencyAnalytics[c].cashbackRub += metric.cashbackByCurrency[c] || 0;
+      currencyAnalytics[c].unknownCostPurchases += metric.unknownCostPurchases[c] || 0;
+    }
+    for (const [pair, amounts] of Object.entries(metric.cardRates)) metric.cardRates[pair] = amounts.debitAmount ? amounts.purchaseAmount / amounts.debitAmount : null;
+  }
+  for (const item of Object.values(currencyAnalytics)) {
+    item.effectiveRateBeforeCashback = item.purchaseAmount && !item.unknownCostPurchases ? item.spentRub / item.purchaseAmount : null;
+    item.effectiveRateAfterCashback = item.purchaseAmount && !item.unknownCostPurchases ? item.netSpentRub / item.purchaseAmount : null;
+  }
   spread.percentWeighted = spread.referenceValue ? spread.rubEquivalent / spread.referenceValue * 100 : 0;
-  return { wallets: Object.values(wallets).map(wallet => ({ ...wallet, unitCostRub: wallet.quantity ? wallet.basisRub / wallet.quantity : null })).filter(wallet => wallet.quantity > EPSILON), purchases, transactionMetrics, routeMetrics, fees, spread, rewards, totalSpentRub: Object.values(routeMetrics).reduce((sum, item) => sum + item.spentRub, 0) };
+  const totalSpentRub = Object.values(routeMetrics).reduce((sum, item) => sum + item.spentRub, 0);
+  const totalSpentAfterCashbackRub = Math.max(0, totalSpentRub - cashbackOnKnownCostsRub);
+  return { wallets: Object.values(wallets).map(wallet => ({ ...wallet, unitCostRub: wallet.quantity && wallet.basisRub != null ? wallet.basisRub / wallet.quantity : null })).filter(wallet => wallet.quantity > EPSILON), purchases, transactionMetrics, routeMetrics, currencyAnalytics, fees, spread, rewards, totalSpentRub, totalSpentAfterCashbackRub };
 }
 
 export function createId() { return globalThis.crypto?.randomUUID?.() || `id-${Date.now()}-${Math.random().toString(16).slice(2)}`; }

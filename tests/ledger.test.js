@@ -14,7 +14,7 @@ test("purchase spends only the cost of the purchased share; remaining currency r
   assert.equal(result.wallets.find(w => w.currency === "USD").quantity, 30);
   assert.equal(result.wallets.find(w => w.currency === "USD").basisRub, 300);
   assert.equal(result.wallets.find(w => w.currency === "RUB").quantity, 500);
-  assert.equal(result.purchases[0].effectiveRate, 1);
+  assert.equal(result.purchases[0].effectiveRateBeforeCashback, 10);
 });
 
 test("arbitrary multi-stage route carries cost through each exchange", () => {
@@ -36,10 +36,12 @@ test("exchange fee is accounted once and purchase cashback reduces effective cos
     tx("2", "exchange", { fromCurrency: "RUB", amount: 1000, toCurrency: "USD", received: 100, fee: 100 }),
     tx("3", "purchase", { currency: "USD", amount: 50, feeRub: 10, cashbackRub: 20 })
   ] });
-  assert.equal(result.totalSpentRub, 540);
+  assert.equal(result.totalSpentRub, 560);
+  assert.equal(result.totalSpentAfterCashbackRub, 540);
   assert.equal(result.fees.rubEquivalent, 110);
   assert.equal(result.wallets.find(w => w.currency === "USD").basisRub, 550);
-  assert.equal(result.purchases[0].effectiveRate, 1);
+  assert.equal(result.purchases[0].effectiveRateBeforeCashback, 11.2);
+  assert.equal(result.purchases[0].effectiveRateAfterCashback, 10.8);
 });
 
 test("insufficient balance fails instead of producing negative currency", () => {
@@ -54,8 +56,8 @@ test("effective rates are kept separate for different purchase currencies", () =
     tx("4", "purchase", { currency: "USD", amount: 20, feeRub: 0, cashbackRub: 0 }),
     tx("5", "purchase", { currency: "EUR", amount: 20, feeRub: 0, cashbackRub: 0 })
   ] });
-  assert.equal(result.routeMetrics[route.id].effectiveRates["USD/USD"], 1);
-  assert.equal(result.routeMetrics[route.id].effectiveRates["EUR/EUR"], 1);
+  assert.equal(result.routeMetrics[route.id].effectiveRates.USD, 10);
+  assert.equal(result.routeMetrics[route.id].effectiveRates.EUR, 10);
 });
 
 
@@ -204,7 +206,8 @@ test("separate purchase commission is deducted once and included in total card e
 test("purchase pair course and route expenses are based on the actual debit", () => {
   const result = calculateLedger({ routes: [route], transactions: [purchaseSetup(), cardPurchase("2", { currency: "GEL", amount: 50, spendCurrency: "USD", spendAmount: 20.15 })] });
   assert.equal(result.transactionMetrics["2"].actualRate, 50 / 20.15);
-  assert.equal(result.routeMetrics[route.id].effectiveRates["GEL/USD"], 50 / 20.15);
+  assert.equal(result.routeMetrics[route.id].cardRates["GEL/USD"], 50 / 20.15);
+  assert.ok(Math.abs(result.routeMetrics[route.id].effectiveRates.GEL - 34.3564) < 0.0001);
   assert.ok(Math.abs(result.totalSpentRub - 20.15 * (3000 / 35.19)) < 1e-8);
 });
 
@@ -221,4 +224,90 @@ test("old purchase records migrate to same-currency actual debit without losing 
   assert.equal(backup.transactions[0].feeRub, 5);
   const result = calculateLedger({ routes: [route], transactions: [purchaseSetup(), migrated] });
   assert.ok(Math.abs(result.wallets.find(w => w.currency === "USD").quantity - 25.19) < 1e-10);
+});
+
+test("RUB weighted cost flows from a single USD top-up into a GEL purchase", () => {
+  const result = calculateLedger({ routes: [route], transactions: [
+    tx("1", "topup", { fromCurrency: "RUB", fromAmount: 3000, toCurrency: "USD", received: 35.19, fee: 0 }),
+    tx("2", "purchase", { currency: "GEL", amount: 50, spendCurrency: "USD", spendAmount: 20.15, feeSpend: 0 })
+  ] });
+  const unitCost = 3000 / 35.19;
+  assert.ok(Math.abs(result.purchases[0].costBeforeCashbackRub - 20.15 * unitCost) < 1e-8);
+  assert.ok(Math.abs(result.purchases[0].costBeforeCashbackRub - 1717.8175618073314) < 1e-8);
+  assert.ok(Math.abs(result.purchases[0].effectiveRateBeforeCashback - 34.3564) < 0.0001);
+  assert.equal(result.purchases[0].amount, 50);
+  assert.equal(result.purchases[0].spendAmount, 20.15);
+});
+
+test("multiple USD top-ups use weighted average cost, not the latest deposit rate", () => {
+  const result = calculateLedger({ routes: [route], transactions: [
+    tx("1", "topup", { fromCurrency: "RUB", fromAmount: 3000, toCurrency: "USD", received: 35.19, fee: 0 }),
+    tx("2", "topup", { fromCurrency: "RUB", fromAmount: 2000, toCurrency: "USD", received: 22, fee: 0 }),
+    tx("3", "purchase", { currency: "GEL", amount: 50, spendCurrency: "USD", spendAmount: 20.15, feeSpend: 0 })
+  ] });
+  const averageCost = 5000 / 57.19;
+  assert.ok(Math.abs(result.purchases[0].costBeforeCashbackRub - 20.15 * averageCost) < 1e-8);
+  const remaining = result.wallets.find(w => w.currency === "USD");
+  assert.ok(Math.abs(remaining.quantity - (57.19 - 20.15)) < 1e-10);
+  assert.ok(Math.abs(remaining.basisRub - (5000 - 20.15 * averageCost)) < 1e-8);
+});
+
+test("partial purchases proportionally reduce the remaining USD basis", () => {
+  const result = calculateLedger({ routes: [route], transactions: [
+    tx("1", "topup", { fromCurrency: "RUB", fromAmount: 5000, toCurrency: "USD", received: 50, fee: 0 }),
+    tx("2", "purchase", { currency: "GEL", amount: 25, spendCurrency: "USD", spendAmount: 10, feeSpend: 0 }),
+    tx("3", "purchase", { currency: "AMD", amount: 5000, spendCurrency: "USD", spendAmount: 15, feeSpend: 0 })
+  ] });
+  assert.equal(result.wallets.find(w => w.currency === "USD").quantity, 25);
+  assert.equal(result.wallets.find(w => w.currency === "USD").basisRub, 2500);
+  assert.equal(result.totalSpentRub, 2500);
+});
+
+test("manual USD to GEL exchange transfers weighted cost without adding a purchase expense", () => {
+  const result = calculateLedger({ routes: [route], transactions: [
+    tx("1", "topup", { fromCurrency: "RUB", fromAmount: 3000, toCurrency: "USD", received: 35.19, fee: 0 }),
+    tx("2", "exchange", { fromCurrency: "USD", amount: 10, toCurrency: "GEL", received: 25, fee: 0 })
+  ] });
+  assert.equal(result.totalSpentRub, 0);
+  assert.ok(Math.abs(result.wallets.find(w => w.currency === "GEL").basisRub - 10 * (3000 / 35.19)) < 1e-8);
+  assert.ok(Math.abs(result.wallets.find(w => w.currency === "GEL").unitCostRub - (10 * (3000 / 35.19) / 25)) < 1e-8);
+});
+
+test("cashback stays separate and yields effective courses before and after the reward", () => {
+  const result = calculateLedger({ routes: [route], transactions: [
+    tx("1", "topup", { fromCurrency: "RUB", fromAmount: 3000, toCurrency: "USD", received: 35.19, fee: 0 }),
+    tx("2", "purchase", { currency: "GEL", amount: 50, spendCurrency: "USD", spendAmount: 20.15, feeSpend: 0, cashbackRub: 100 })
+  ] });
+  const gross = 20.15 * (3000 / 35.19);
+  assert.ok(Math.abs(result.purchases[0].costBeforeCashbackRub - gross) < 1e-8);
+  assert.ok(Math.abs(result.purchases[0].costAfterCashbackRub - (gross - 100)) < 1e-8);
+  assert.equal(result.totalSpentRub, result.purchases[0].costBeforeCashbackRub);
+  assert.ok(Math.abs(result.totalSpentAfterCashbackRub - (gross - 100)) < 1e-8);
+  assert.equal(result.rewards.cashbackRub, 100);
+});
+
+test("imported current-format backup recalculates weighted cost and purchase analytics", async () => {
+  const { parseBackup } = await import("../src/storage/store.js");
+  const backup = parseBackup(JSON.stringify({ version: 1, routes: [route], transactions: [
+    tx("1", "topup", { fromCurrency: "RUB", fromAmount: 3000, toCurrency: "USD", received: 35.19, fee: 0 }),
+    tx("2", "topup", { fromCurrency: "RUB", fromAmount: 2000, toCurrency: "USD", received: 22, fee: 0 }),
+    tx("3", "purchase", { currency: "GEL", amount: 50, spendCurrency: "USD", spendAmount: 20.15, feeSpend: 0, cashbackRub: 0 })
+  ] }));
+  const result = calculateLedger(backup);
+  assert.ok(Math.abs(result.currencyAnalytics.GEL.effectiveRateBeforeCashback - (20.15 * (5000 / 57.19)) / 50) < 1e-8);
+  assert.equal(result.currencyAnalytics.GEL.purchaseAmount, 50);
+  assert.ok(Math.abs(result.wallets.find(w => w.currency === "USD").basisRub + result.purchases[0].costBeforeCashbackRub - 5000) < 1e-8);
+});
+
+test("unknown source-currency basis is reported rather than fabricated", () => {
+  const result = calculateLedger({ routes: [route], transactions: [
+    tx("1", "topup", { fromCurrency: "RUB", fromAmount: 3000, toCurrency: "USD", received: 35.19, fee: 0 }),
+    tx("2", "reward", { rewardKind: "cashback", currency: "USD", amount: 10 }),
+    tx("3", "purchase", { currency: "GEL", amount: 50, spendCurrency: "USD", spendAmount: 20.15, feeSpend: 0 })
+  ] });
+  assert.equal(result.wallets.find(w => w.currency === "USD").unitCostRub, null);
+  assert.equal(result.purchases.find(p => p.id === "3").costBeforeCashbackRub, null);
+  assert.equal(result.currencyAnalytics.GEL.effectiveRateBeforeCashback, null);
+  assert.equal(result.currencyAnalytics.GEL.unknownCostPurchases, 1);
+  assert.equal(result.totalSpentRub, 0);
 });
