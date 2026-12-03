@@ -21,14 +21,20 @@
       <section class="summary-grid" id="summary"></section>
       <section class="panel routes-panel"><div class="section-heading"><div><div class="eyebrow">СРАВНЕНИЕ</div><h2>Карты и маршруты</h2></div><button id="add-route" class="button button-primary">＋ Добавить карту</button></div><div id="routes" class="route-list"></div></section>
       <section class="workspace-grid">
-        <section class="panel entry-panel"><div class="section-heading"><div><div class="eyebrow">РУЧНОЙ ВВОД</div><h2>Новая операция</h2></div></div>
+        <section class="panel entry-panel"><div class="section-heading"><div><div class="eyebrow">РУЧНОЙ ВВОД</div><h2 id="form-title">Новая операция</h2></div></div>
           <form id="tx-form" class="form-grid">
             <label class="field field-wide">Карта / маршрут<select name="routeId" id="route-select" required></select></label>
-            <label class="field">Тип операции<select name="type" id="type-select"><option value="topup">Пополнение</option><option value="exchange">Обмен валюты</option><option value="purchase">Покупка</option><option value="reward">Награда / cashback</option></select></label>
+            <input type="hidden" name="type" id="type-select" value="topup">
+            <div class="field-wide operation-type-switch" role="group" aria-label="Тип операции">
+              <button type="button" class="operation-type active" data-type="topup" aria-pressed="true"><span>↓</span> Пополнение</button>
+              <button type="button" class="operation-type" data-type="exchange" aria-pressed="false"><span>⇄</span> Обмен</button>
+              <button type="button" class="operation-type" data-type="purchase" aria-pressed="false"><span>🛒</span> Покупка</button>
+              <button type="button" class="operation-type operation-type-extra" data-type="reward" aria-pressed="false"><span>✳</span> Награда</button>
+            </div>
             <label class="field">Дата<input name="date" type="date" required></label>
             <div class="dynamic-fields field-wide" id="dynamic-fields"></div>
             <label class="field field-wide">Заметка <span class="optional">необязательно</span><input name="note" maxlength="120" placeholder="Например, обмен в аэропорту"></label>
-            <button class="button button-primary field-wide submit-btn" type="submit">Добавить операцию <span>→</span></button>
+            <div class="field-wide form-actions"><button class="button button-primary submit-btn" type="submit">Добавить операцию <span>→</span></button><button class="button button-quiet cancel-edit" type="button" hidden>Отменить редактирование</button></div>
           </form>
           <div class="form-hint">💾 Данные сохраняются только в этом браузере.</div>
         </section>
@@ -36,7 +42,7 @@
       </section>
       <section class="panel analytics-panel"><div class="section-heading"><div><div class="eyebrow">АНАЛИТИКА</div><h2>Покупки по маршрутам</h2></div><span class="muted">Рублёвая себестоимость</span></div><div id="chart" class="chart"></div><p class="footnote">Расходы учитывают только валюту, потраченную на покупки. Неизрасходованные остатки остаются на балансе.</p></section>
     </main>
-    <footer><span>Currency Route Analyzer</span><span>Локально · Приватно · Офлайн</span></footer>
+    <footer><span>Currency Route Analyzer · версия <b id="app-version">—</b></span><span>Локально · Приватно · Офлайн</span></footer>
   </div>
   <div id="toast" class="toast" role="status"></div>
   <dialog id="account-dialog" class="settings-dialog">
